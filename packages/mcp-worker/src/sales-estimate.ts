@@ -195,8 +195,8 @@ function renderEstimate(){
     $('#reverse-rule').textContent='Unlocked tiers decrease by equal steps from the preceding lock or list price, down to zero.';
     for(const box of document.querySelectorAll('#reverse-rows input[data-result]'))if(box.readOnly)box.value=solution?.tiers?Number((solution.tiers[Number(box.dataset.result)].factor*100).toFixed(6)):'';
   }
-  const marginal=v=>1-2*(1-avg)*Math.min(v/goal,1);
-  const payment=v=>{if(!linear)return estimatePayment(v,plan);const part=Math.min(v,goal);return part*(1+marginal(part))/2+(v-part)*marginal(goal)};
+  const marginal=v=>v>=goal?avg:1-2*(1-avg)*(v/goal);
+  const payment=v=>{if(!linear)return estimatePayment(v,plan);return v>=goal?v*avg:v*(1+marginal(v))/2};
 
   const valid=ordered&&Number.isFinite(spend)&&spend>=0&&spend<=1e9;
   const max=Math.min(1e9,Math.max(1000,ordered?(linear?goal:(plan.at(-2)?.end??100000))*2:200000,valid?Math.ceil(spend):0));
@@ -205,7 +205,7 @@ function renderEstimate(){
   const rate=v=>Number((v*100).toFixed(2))+'%';
   const money=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
   $('#estimate-note').textContent=!ordered?('Enter increasing positive ceilings below $1 billion and rates from 0 to 100%.'):valid?('Current tier '+(tier+1)):('Enter a valid spend amount.');
-  if(linear)$('#estimate-note').textContent=ordered?'Marginal rate drops linearly from list price to '+rate(marginal(goal))+' and stays there above target.':'Enter a positive target up to $1 billion and a blended rate between 0.5 and 1.';
+  if(linear)$('#estimate-note').textContent=ordered?'At the target spend, the blended rate reaches '+rate(avg)+'. Additional spend is billed at that same rate.':'Enter a positive target up to $1 billion and a blended rate between 0.5 and 1.';
   if(reverse&&!ordered&&solution&&!solution.tiers)$('#estimate-note').textContent='Achievable range with these locks: '+rate(solution.min)+' – '+rate(solution.max);
   const pay=payment(spend);
   const checkpoints=$('#estimate-checkpoints');checkpoints.replaceChildren();
@@ -280,7 +280,7 @@ function renderEstimate(){
   }
   ctx.strokeStyle='#9baec0';ctx.beginPath();ctx.moveTo(x(spend),y(1));ctx.lineTo(x(spend),y(0));ctx.stroke();ctx.setLineDash([]);
   ctx.lineWidth=3;ctx.strokeStyle='#357bc0';ctx.beginPath();ctx.moveTo(x(0),y(linear?1:rates[0]));
-  if(linear){ctx.lineTo(x(goal),y(marginal(goal)));ctx.lineTo(x(max),y(marginal(goal)))}else schedule.forEach(({end,factor},i)=>{ctx.lineTo(x(Math.min(end,max)),y(factor));if(i<schedule.length-1)ctx.lineTo(x(end),y(rates[i+1]))});
+  if(linear){ctx.lineTo(x(goal),y(2*avg-1));ctx.lineTo(x(goal),y(avg));ctx.lineTo(x(max),y(avg))}else schedule.forEach(({end,factor},i)=>{ctx.lineTo(x(Math.min(end,max)),y(factor));if(i<schedule.length-1)ctx.lineTo(x(end),y(rates[i+1]))});
   ctx.stroke();
   const blend=v=>v?payment(v)/v:(linear?1:rates[0]);
   ctx.strokeStyle='#116d63';ctx.setLineDash([7,4]);ctx.beginPath();ctx.moveTo(x(0),y(blend(0)));
