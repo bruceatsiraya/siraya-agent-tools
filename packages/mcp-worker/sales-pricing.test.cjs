@@ -6,6 +6,17 @@ const mod={};new Function('exports',ts.transpileModule(fs.readFileSync(__dirname
 const {applyVendor,effectiveFactor,restoreDraft}=mod;
 const models=[{id:'a',vendor:'A',base:1},{id:'b',vendor:'A',base:0.9},{id:'c',vendor:'B',base:0.95}];
 const empty=()=>({customer:'Customer',days:30,note:'Terms',vendors:{},models:{}});
+test('category rules survive draft restore, stay within a family and preserve model overrides',()=>{
+  const catalog=models.map((m,i)=>({...m,category:i===1?'Video':'Image'}));
+  const key=JSON.stringify(['A','Image']);
+  let draft=restoreDraft({...empty(),categories:{[key]:0},models:{a:{selected:true,override:0.7}}},catalog);
+  draft=applyVendor(draft,catalog,'A',0.8);
+  assert.deepEqual(catalog.map(m=>effectiveFactor(m,draft)),[0.7,0.8,0.95]);
+  draft.models.a.override=null;
+  assert.equal(effectiveFactor(catalog[0],draft),0);
+  delete draft.categories[key];
+  assert.equal(effectiveFactor(catalog[0],draft),0.8);
+});
 test('vendor pricing survives switching vendors and model overrides win',()=>{
   let draft=applyVendor(empty(),models,'A',0.88);draft.models.a.override=0.75;
   draft=applyVendor(draft,models,'B',0.8);draft=applyVendor(draft,models,'A',0.85);
