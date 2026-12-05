@@ -171,7 +171,7 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
           const data=new FormData(form);
           status.textContent='Scanning '+(index+1)+' of '+forms.length+' · '+form.closest('tr').cells[0].textContent;
           try{
-            const result=await fetch(form.action,{method:'POST',body:data,headers:{Accept:'application/json'}});
+            const result=await fetch(form.getAttribute('action'),{method:'POST',body:data,headers:{Accept:'application/json'}});
             const snapshot=await result.json();
             if(!result.ok||!snapshot.ok)failed.push(data.get('source'));
             form.closest('tr').cells[2].textContent=snapshot.summary;
