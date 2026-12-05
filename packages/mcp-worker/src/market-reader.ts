@@ -41,14 +41,10 @@ export function readPage(source: MarketSource, html: string, url: string) {
     const key = id.toLowerCase();
     if (!rows.has(key)) rows.set(key, offer(source,id,link,evidence.slice(0,1400)));
   }
-  if (source.id === "aws") {
-    for (const match of html.matchAll(/\[([^\]]+)\]\((model-card-([\w-]+)\.md)\)/g)) {
-      add(match[3],match[1],new URL(match[2],url).href);
-    }
-  } else if (source.links) {
-    for (const match of clean.matchAll(/\bhref=["']([^"'<>]+)["']/gi)) {
+  if (source.links) {
+    for (const match of clean.matchAll(/\bhref=["']([^"'<>]+)["']|\]\(([^\s)]+)\)/gi)) {
       let link: URL;
-      try { link = new URL(match[1],url); } catch { continue; }
+      try { link = new URL(match[1] ?? match[2],url); } catch { continue; }
       if (link.origin !== new URL(url).origin) continue;
       const id = source.links.exec(link.pathname)?.[1];
       if (id) add(id,id,link.href);
@@ -104,10 +100,45 @@ async function catalogApi(source: MarketSource) {
   }
   throw Error("Incomplete catalog pagination");
 }
+interface PriceProduct {sku:string;attributes:{model?:string;regionCode?:string;provider?:string;usagetype?:string}}
+interface PriceTerm {effectiveDate:string;priceDimensions:Record<string,{unit:string;pricePerUnit:Record<string,string>;description:string}>}
+async function bedrockPriceCatalog(source:MarketSource) {
+  const rows=new Map<string,Offer>();
+  for(const region of ["us-east-1","us-west-2","ap-southeast-1"]) {
+    for(const service of ["AmazonBedrock","AmazonBedrockFoundationModels"]) {
+      const url="https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"+service+"/current/"+region+"/index.json";
+      const data=await (await request(url)).json() as {products:Record<string,PriceProduct>;terms:{OnDemand:Record<string,Record<string,PriceTerm>>}};
+      let found=0;
+      for(const p of Object.values(data.products)){
+        const name=p.attributes.model?.trim();
+        if(!name || p.attributes.regionCode!==region)continue;
+        const terms=Object.values(data.terms.OnDemand[p.sku]??{});
+        if(!terms.length)continue;
+        found++;
+        const id=name.toLowerCase(), row=rows.get(id)??offer(source,name,url,"AWS Price List · "+name);
+        row.key="aws/"+id;
+        row.rate??={};
+        row.rate[p.sku]={region,source:url,usage:p.attributes.usagetype,terms:terms.flatMap(t=>Object.values(t.priceDimensions).map(d=>({date:t.effectiveDate,unit:d.unit,price:d.pricePerUnit,description:d.description})))};
+        rows.set(id,row);
+      }
+      if(!found)throw Error("Empty AWS price catalogue for "+service+" / "+region);
+    }
+  }
+  return [...rows.values()];
+}
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
   let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
-  if (api) offers = await catalogApi(source);
+  if(source.id==="aws") offers=await bedrockPriceCatalog(source);
+  else if (api) offers = await catalogApi(source);
+  else if(source.id==="google") {
+    offers=[];
+    for(const url of [source.page,"https://aistudio.google.com/llms.txt"]) {
+      page=await getPage(url).catch(()=>undefined);
+      if(page) offers=readPage(source,page.body,page.url);
+      if(offers.length)break;
+    }
+  }
   else {
     page = await getPage(source.page);
     offers = readPage(source,page.body,page.url);

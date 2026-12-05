@@ -21,6 +21,11 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('reads same-origin model references in the Google Markdown catalogue',()=>{
+  const s=marketSources.find(x=>x.id==='google');
+  const text='[Gemini](/docs/models/gemini-4-carbon) [other](https://elsewhere.example/docs/models/gemini-4-other)';
+  assert.deepEqual(readPage(s,text,s.page).map(row=>row.id),['gemini-4-carbon']);
+});
 test('parses official model links, ignores navigation and embedded scripts',()=>{
   const s=marketSources.find(x=>x.id==='openai');
   const html='<nav><a href="/api/docs/models/gpt-111">old</a></nav><main><script>href="/api/docs/models/gpt-222"</script><a href="/api/docs/models/gpt-333">sample</a><a href="https://other.site/api/docs/models/gpt-555">other</a></main>';
