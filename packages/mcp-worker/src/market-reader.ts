@@ -15,6 +15,7 @@ export interface Offer {
   eol?: string;
   lifecycle?: string;
   apiId?: string;
+  idType?: string;
   rate?: Record<string, unknown>;
 }
 export function knownOutput(key:string):string|undefined {
@@ -215,10 +216,73 @@ function applyLifecycle(source:MarketSource, offers:Offer[], page:{body:string;u
   }
   return [...rows.values()];
 }
+function documentedTables(html:string){
+  return Array.from(html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi),table=>
+    Array.from(table[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi),row=>
+      Array.from(row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi),cell=>visibleText(cell[1]).trim())));
+}
+async function cloudVendorCatalogue(source:MarketSource){
+  const alibaba=source.id==="alibaba";
+  const page=await getPage(alibaba?source.pricing:source.page);
+  const rows=new Map<string,Offer>();
+  const supported=(id:string)=>alibaba
+    ? /^(?:qwen|qwq|qvq|wan|cosyvoice|paraformer|sambert|fun-|gte-|text-embedding-|multimodal-embedding-|qwen-image|z-image)[a-z0-9._-]*$/i.test(id)
+    : /^(?:hy\d|hy-|hunyuan)[a-z0-9._-]*$/i.test(id);
+  const firstToken=(cell:string)=>cell?.match(/^[a-z][a-z0-9._-]*(?=\s|$)/i)?.[0];
+  for(const [header,...body] of documentedTables(page.body)){
+    const column=header?.findIndex(c=>alibaba?/^Model ID$/i.test(c):/model\s*[（(]调用参数[）)]/i.test(c))??-1;
+    if(column<0)continue;
+    for(const cells of body){
+      const id=firstToken(cells[column]);
+      if(!id||!supported(id))continue;
+      const evidence=cells.join(" | ").slice(0,1400);
+      const row=rows.get(id.toLowerCase())??offer(source,id,page.url,evidence);
+      const target=cells[column].match(/(?:equivalent to|automatically routed to)\s+([a-z][\w.-]+)/i)?.[1];
+      row.idType=target&&target.toLowerCase()!==id.toLowerCase()?"Alias / equivalent":
+        row.idType??(/-(?:20\d{2}-\d{2}-\d{2}|\d{8})(?:-|$)/.test(id)?"Snapshot":"Documented API ID");
+      if(target)row.apiId=target.replace(/\.$/,"");
+      row.lifecycle="Active";
+      rows.set(id.toLowerCase(),row);
+    }
+  }
+  if(!rows.size)throw Error("No models read from official API ID columns");
+  const notice=await getPage(alibaba?"https://www.alibabacloud.com/help/en/model-studio/model-depreciation":"https://cloud.tencent.com/announce/detail/2602");
+  const tencentDate=visibleText(notice.body).match(/下线时间[：:]\s*北京时间\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  for(const [header,...body] of documentedTables(notice.body)){
+    if(!header||!(alibaba?header[0]==="Date"&&header[1]==="Model IDs":/下线模型\s*model/.test(header[0])))continue;
+    for(const cells of body){
+      const date=alibaba?publishedDate(cells[0]?.match(/^[A-Z][a-z]+ \d{1,2}, \d{4}/)?.[0]??""):
+        tencentDate&&[tencentDate[1],tencentDate[2].padStart(2,"0"),tencentDate[3].padStart(2,"0")].join("-");
+      if(!date)continue;
+      for(const value of alibaba?(cells[1]??"").split(/[,，](?![^()]*\))/):[cells[0]]){
+        const id=firstToken(value?.trim());
+        if(!id||!supported(id))continue;
+        const existing=rows.get(id.toLowerCase());
+        const scoped=/only|Token Plan/i.test(value);
+        const row=existing??offer(source,id,notice.url,value);
+        row.evidence=(row.evidence+" | "+notice.url+" | "+date+" | "+value).slice(-1400);
+        if(!scoped){
+          row.lifecycle="Deprecated";row.eol=date;
+          if(!existing)row.idType="Historical API ID";
+        }else if(!existing){
+          row.lifecycle="Unknown";row.idType="Historical API ID";
+        }
+        const reroute=alibaba?value.match(/automatically routed to\s+([a-z][\w.-]+)/i)?.[1]:
+          cells[2]==="是"?cells[1]:undefined;
+        if(reroute){row.idType="Migration alias";row.apiId=reroute;}
+        rows.set(id.toLowerCase(),row);
+      }
+    }
+  }
+  return {offers:[...rows.values()],page};
+}
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
   let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
-  if(source.id==="anthropic"){
+  if(source.id==="alibaba"||source.id==="tencent"){
+    ({offers,page}=await cloudVendorCatalogue(source));
+  }
+  else if(source.id==="anthropic"){
     page=await getPage(source.page);
     offers=readClaudeLifecycle(source,page.body,page.url);
   }
@@ -242,8 +306,6 @@ export async function collect(source: MarketSource) {
     moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
     minimax:["https://platform.minimax.io/docs/faq/models.md"],
     zai:["https://docs.z.ai/api-reference/image/generate-image.md","https://docs.z.ai/api-reference/video/generate-video.md"],
-    alibaba:["https://www.alibabacloud.com/help/en/model-studio/model-release-notes.md","https://www.alibabacloud.com/help/en/model-studio/model-depreciation"],
-    tencent:["https://cloud.tencent.com/document/product/1823/130055/","https://cloud.tencent.com/document/product/1823/135600"]
   };
   if(vendorDocs[source.id]){
     const merged=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
