@@ -24,7 +24,7 @@ const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
 const aggregators=new Set(["openrouter","infron","aws","azure"]);
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
-const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review"];
+const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle"];
 function report(rows:string[][],showAggregators:boolean) {
   const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
   const headers=columns.map(i=>reportHeaders[i]);
@@ -33,20 +33,19 @@ function report(rows:string[][],showAggregators:boolean) {
     .market h1,.market h2{margin:0 0 8px}.market p{margin:8px 0}
     .market .report-table table{table-layout:fixed;min-width:860px;font-size:12px}
     .market .report-table th,.market .report-table td{padding:6px;overflow-wrap:anywhere}
-    .report-table th:first-child{width:22%}
+    .report-table thead th:first-child{width:15%}
     .market .report-toolbar,.market .report-filters{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:8px 0}
     .market .report-filter{position:relative;margin:0}
     .report-filter summary{cursor:pointer;background:white;border:1px solid #bac8d4;border-radius:6px;padding:4px 7px}
     .report-filter[open] summary,.report-filter[data-active] summary{border-color:#116d63;color:#116d63}
-    .report-filter-panel{position:absolute;z-index:10;width:min(280px,80vw);padding:8px;background:white;border:1px solid #bac8d4;border-radius:8px;box-shadow:0 6px 20px #182b4529}
+    .report-filter-panel{position:fixed;z-index:50;width:min(280px,80vw);padding:8px;background:white;border:1px solid #bac8d4;border-radius:8px;box-shadow:0 6px 20px #182b4529}
     body.site-app .report-filter-panel input[type=search],body.site-app .market .report-toolbar button,body.site-app .report-filter-panel button{font-size:12px;padding:4px 6px}
     .report-filter-panel input[type=search]{width:100%;margin-bottom:6px}
     .report-options{max-height:220px;overflow:auto;margin-top:5px}
     .report-options label{display:flex;align-items:flex-start;gap:6px;padding:3px;overflow-wrap:anywhere}
-  </style><div class="report-toolbar"><label><input type="checkbox" id="group-family"> Group by family</label><button id="clear-filters" type="button">Clear filters</button><span id="row-count" aria-live="polite"></span></div>
-  <div class="report-filters" aria-label="Column filters">`+
-    headers.map(h=>'<details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search, e.g. Google, OpenAI"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details>').join("")+'</div>'+
-    table(headers,rows.map(row=>columns.map(i=>row[i]))).replace('<section>','<section class="report-table">')+
+  </style><div class="report-toolbar"><input id="market-search" type="search" aria-label="Search all columns" placeholder="Search all columns"><label><input type="checkbox" id="group-family"> Group by family</label><button id="clear-filters" type="button">Clear filters</button><span id="row-count" aria-live="polite"></span></div>`+
+    table(headers,rows.map(row=>columns.map(i=>row[i]))).replace('<section>','<section class="report-table">').replace(/<thead>.*?<\/thead>/,
+      '<thead><tr>'+headers.map(h=>'<th><details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search values"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details></th>').join("")+'</tr></thead>')+
     `<script>
     const grid=document.querySelector('.report-table table'), body=grid.tBodies[0];
     const rows=Array.from(body.rows);
@@ -89,22 +88,27 @@ function report(rows:string[][],showAggregators:boolean) {
         document.querySelectorAll('.report-filter[open]').forEach(other=>{if(other!==menu)other.open=false;});
         render();
         const panel=menu.querySelector('.report-filter-panel');
-        panel.style.right='auto';
-        if(panel.getBoundingClientRect().right>document.documentElement.clientWidth-8)panel.style.right='0';
+        const anchor=summary.getBoundingClientRect();
+        panel.style.left=Math.max(8,Math.min(anchor.left,document.documentElement.clientWidth-panel.offsetWidth-8))+'px';
+        panel.style.top=Math.max(8,anchor.bottom+panel.offsetHeight<=innerHeight?anchor.bottom:anchor.top-panel.offsetHeight)+'px';
       });
       return {matches:cells=>cells.some(value=>(!selectionActive&&!queries.length)||selected.has(value)||queries.some(q=>(value||'(Blank)').toLowerCase().includes(q))),
         clear:()=>{selected.clear();selectionActive=false;search.value='';queries=[];menu.removeAttribute('data-active');summary.textContent=title;}};
     });
     document.addEventListener('click',event=>document.querySelectorAll('.report-filter[open]').forEach(menu=>{if(!menu.contains(event.target))menu.open=false;}));
+    window.addEventListener('scroll',event=>{if(!event.target.closest?.('.report-filter-panel'))document.querySelectorAll('.report-filter[open]').forEach(menu=>menu.open=false);},true);
     document.addEventListener('keydown',event=>{if(event.key==='Escape'){const menu=document.querySelector('.report-filter[open]');if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
     const rowValues=new Map(rows.map((row,i)=>[row,values[i]]));
     const grouping=document.getElementById('group-family');
+    const globalSearch=document.getElementById('market-search');
     function update(){
       body.querySelectorAll('[data-family]').forEach(row=>row.remove());
       const ordered=grouping.checked?[...rows].sort((a,b)=>a.cells[1].textContent.localeCompare(b.cells[1].textContent)):rows;
       let count=0,last;
+      const terms=globalSearch.value.toLowerCase().split(/[,;]+/).map(term=>term.trim()).filter(Boolean);
       for(const row of ordered){
-        row.hidden=!filters.every((filter,i)=>filter.matches(rowValues.get(row)[i]));
+        row.hidden=!filters.every((filter,i)=>filter.matches(rowValues.get(row)[i]))||
+          (terms.length>0&&!terms.some(term=>row.textContent.toLowerCase().includes(term)));
         body.append(row);
         if(row.hidden)continue;
         count++;
@@ -119,7 +123,8 @@ function report(rows:string[][],showAggregators:boolean) {
       document.getElementById('row-count').textContent=count+' of '+rows.length+' models';
     }
     grouping.addEventListener('change',update);
-    document.getElementById('clear-filters').onclick=()=>{filters.forEach(filter=>filter.clear());update();};
+    globalSearch.addEventListener('input',update);
+    document.getElementById('clear-filters').onclick=()=>{globalSearch.value='';filters.forEach(filter=>filter.clear());update();};
     update();
     </script>`;
 }
@@ -244,7 +249,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");
   const similar=new Set(live?.models.map(m=>looseId(m.id))??[]);
-  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
+  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
   const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
   for(const r of rows){
     const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
@@ -263,7 +268,18 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const showAggregators=params.get("source")==="aggregators";
   const sourceTab=(value:string,label:string,current:boolean)=>'<a '+(current?'aria-current="page" style="font-weight:700" ':'')+'href="/market?'+esc(new URLSearchParams({tab:all?"all":"candidates",source:value}).toString())+'">'+label+'</a>';
   const sourceTabs='<nav aria-label="Model source type">'+sourceTab("origin","Origin providers",!showAggregators)+sourceTab("aggregators","Aggregators",showAggregators)+'</nav>';
-  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched")&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
+  const today=new Date().toISOString().slice(0,10);
+  function lifecycleStatus(key:string, dates:typeof rows) {
+    const original=dates.filter(row=>originalVendors[row.source]===key.split("/")[0]);
+    const statusFor=(r:typeof rows[number])=>{
+      if(r.lifecycle==="Retired"||r.eol && r.eol<=today)return "Retired";
+      if(r.lifecycle==="Deprecated"||r.deprecated && r.deprecated<=today||r.eol)return "Deprecated";
+      return r.lifecycle==="Legacy"?"Legacy":"Active";
+    };
+    const states=(original.length?original:dates.filter(r=>aggregators.has(r.source)===showAggregators)).map(statusFor);
+    return (["Active","Legacy","Deprecated","Retired"] as const).find(state=>states.includes(state))??"Unknown";
+  }
+  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&lifecycleStatus(key,g.dates)!=="Retired")&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
   const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
   return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
     sourceTabs+report(cards.map(([key,g])=>{
@@ -277,7 +293,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
         family,[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
         platform.map(s=>names.get(s)??s).join(", "),verified?"Origin confirmed":"Needs verification",
         state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
-        lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision)
+        lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision),lifecycleStatus(key,g.dates)
       ].map(esc)];
     }),showAggregators));
 }

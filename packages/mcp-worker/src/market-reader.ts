@@ -10,6 +10,7 @@ export interface Offer {
   url: string;
   evidence: string;
   listed?: string;
+  listedUrl?: string;
   deprecated?: string;
   eol?: string;
   lifecycle?: string;
@@ -146,23 +147,63 @@ async function bedrockPriceCatalog(source:MarketSource) {
   }
   return [...rows.values()];
 }
-export function readClaudeLifecycle(source:MarketSource, html:string, url:string) {
-  const offers:Offer[]=[];
-  const parseDate=(value:string)=>{
+function publishedDate(value:string){
+    const iso=dateOnly(value);
+    if(iso)return iso;
     if(!/^[A-Z][a-z]+ \d{1,2}, \d{4}$/.test(value))return;
     const date=new Date(value+" UTC");
     if(Number.isFinite(date.getTime()))return date.toISOString().slice(0,10);
-  };
+}
+export function readClaudeLifecycle(source:MarketSource, html:string, url:string) {
+  const offers:Offer[]=[];
   for(const line of visibleText(html).split("\n")){
     const [id,status,deprecated,eol]=line.split("|").map(cell=>cell.trim().replace(/^`|`$/g,""));
     if(!/^claude-[\w.-]+$/.test(id)||!["Active","Legacy","Deprecated","Retired"].includes(status))continue;
     const row=offer(source,id,url,line);
     row.lifecycle=status;
-    row.deprecated=parseDate(deprecated??"");
-    row.eol=parseDate(eol??"");
+    row.deprecated=publishedDate(deprecated??"");
+    row.eol=publishedDate(eol??"");
     offers.push(row);
   }
   return offers;
+}
+function applyLifecycle(source:MarketSource, offers:Offer[], page:{body:string;url:string}) {
+  const rows=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
+  function add(id:string, changes:Partial<Offer>, evidence:string){
+    const row=rows.get(id)??offer(source,id,page.url,evidence);
+    Object.assign(row,changes,{url:page.url,evidence});
+    if(changes.listed)row.listedUrl=page.url;
+    rows.set(id,row);
+  }
+  if(source.id==="google"){
+    for(const table of page.body.matchAll(/{% table %}([\s\S]*?){% \/table %}/g)){
+      if(!/\* Release date\s+\* Shutdown date/.test(table[1]))continue;
+      for(const block of table[1].split(/^\s*---\s*$/m).slice(1)){
+        const cells=Array.from(block.matchAll(/^\s*\* *(.*)$/gm),m=>m[1].trim());
+        const id=cells[0]?.match(/^`((?:gemini|veo|imagen|lyria|gemma)-[\w.-]+)`$/)?.[1];
+        if(id)add(id,{listed:publishedDate(cells[1]??""),eol:publishedDate(cells[2]??"")},block.trim());
+      }
+    }
+  }else if(source.id==="openai"){
+    for(const tr of page.body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)){
+      const cells=Array.from(tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi),m=>visibleText(m[1]));
+      const [end,models,status,,notice]=cells;
+      if(!end||!models)continue;
+      const eol=publishedDate(end);
+      if(!eol||!["Deprecated","Shutdown","Retired"].includes(status))continue;
+      for(const id of models.matchAll(/\b(?:gpt|chatgpt|o[1-9]|sora|tts|whisper|text|dall-e|davinci|babbage|omni|computer-use)[\w.-]*/g)){
+        add(id[0],{eol,deprecated:publishedDate(notice??""),lifecycle:status==="Deprecated"?status:"Retired"},cells.join(" | "));
+      }
+    }
+  }else{
+    for(const tr of page.body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)){
+      const cells=Array.from(tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi),m=>visibleText(m[1]).replace(/\u200b/g,""));
+      const [id,version]=cells;
+      const listed=publishedDate(version??"");
+      if(/^seed[\w.-]+$/.test(id)&&listed)add(id,{listed},cells.join(" | "));
+    }
+  }
+  return [...rows.values()];
 }
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
@@ -186,5 +227,20 @@ export async function collect(source: MarketSource) {
     offers = readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
+  const supplement:Record<string,string>={google:"https://aistudio.google.com/docs/deprecations.md",openai:"https://developers.openai.com/api/docs/deprecations",byteplus:"https://docs.byteplus.com/en/docs/modelark/lts-mechanism"};
+  if(supplement[source.id])offers=applyLifecycle(source,offers,await getPage(supplement[source.id]));
+  if(source.id==="anthropic"){
+    const notes=await getPage("https://platform.claude.com/docs/en/release-notes/overview.md");
+    let date:string|undefined;
+    const byId=new Map(offers.map(row=>[row.id,row]));
+    for(const line of notes.body.split("\n")){
+      const heading=line.match(/^#{2,4}\s+(.+)$/);
+      if(heading)date=publishedDate(heading[1].trim())??date;
+      if(!date)continue;
+      const model=line.match(/(?:launched|released|introducing)[^`\n]{0,120}\(`(claude-[\w.-]+)`\)/i);
+      const row=model&&byId.get(model[1]);
+      if(row&&!row.listed){row.listed=date;row.listedUrl=notes.url;}
+    }
+  }
   return {offers, page};
 }
