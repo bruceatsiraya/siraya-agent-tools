@@ -1,7 +1,7 @@
 /** Shared navigation and visual tokens for every first-party module. */
 export function siteSidebar(path: string): string {
   const groups: Array<[string, Array<[string, string, string]>]> = [
-    ['Workspace', [['/', 'Overview', '◈'], ['/models', 'Models', '▦'], ['/model-list', 'Model list & discounts', '▤'], ['/sales', 'Sales quotes', '◇']]],
+    ['Workspace', [['/', 'Overview', '◈'], ['/models', 'Models', '▦'], ['/model-list', 'Model list & discounts', '▤'], ['/market', 'Model market', '◉'], ['/sales', 'Sales quotes', '◇']]],
     ['Developer documentation', [['/docs', 'Documentation', '▧'], ['/docs/sdk', 'SDK integration', '⌘'], ['/docs/mcp', 'MCP connection', '◎'], ['/docs/registry', 'Model registry', '▥'], ['/docs/metadata', 'Model metadata guide', '≡'], ['/docs/deploy', 'Deployment guide', '▱']]],
     ['Administration', [['/admin', 'Admin center', '⚙'], ['/models?manage=1', 'Manage model metadata', '▦'], ['/model-list?manage=1', 'Manage model list', '▤']]]
   ];
