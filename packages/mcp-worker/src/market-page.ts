@@ -24,6 +24,22 @@ const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
 const aggregators=new Set(["openrouter","infron","aws","azure"]);
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
+function modelFamily(key:string,fallback:string){
+  const id=key.split("/").at(-1)!.toLowerCase();
+  const families:[RegExp,string][]=[
+    [/^claude-/,"Claude"],[/^(gemini|gemma|imagen|veo|lyria)(?:-|\d)/,""],[/^gpt-/,"GPT"],
+    [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
+    [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
+    [/^minimax-h|^hailuo/,"Hailuo"],[/^minimax-/,"MiniMax"],[/^speech-/,"MiniMax Speech"],
+    [/^seedance/,"Seedance"],[/^seedream/,"Seedream"],[/^seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
+    [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
+  ];
+  const known=families.find(([pattern])=>pattern.test(id));
+  if(known)return known[1]||id.split("-")[0].replace(/^./,c=>c.toUpperCase());
+  const label=fallback.trim().toLowerCase().replace(/^(?:openai |anthropic |google |alibaba )/,"");
+  if(!label||/^(?:other|audio|image|video|text|embedding|rerank|unknown)$/.test(label))return "Unclassified";
+  return label.replace(/\b\w/g,c=>c.toUpperCase());
+}
 const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle"];
 function report(rows:string[][],showAggregators:boolean) {
   const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
@@ -144,7 +160,28 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
       docs.filter(d=>d.source===s.id).map(d=>link(parameter("snapshot",d.digest),d.kind+" · "+d.at)).join("<br>"),
       write?form("scan",'<input type="hidden" name="source" value="'+s.id+'">',"Rescan"):""];
   }));
-  return layout('<h2>Sources and scan history</h2><h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
+  const rescanAll=write?`<button type="button" id="rescan-all">Rescan all</button> <span id="rescan-progress" role="status"></span>
+    <script>
+      document.getElementById('rescan-all').onclick=async event=>{
+        const button=event.currentTarget, status=document.getElementById('rescan-progress');
+        const forms=[...document.querySelectorAll('form')].filter(form=>form.elements.action?.value==='scan');
+        const failed=[];
+        button.disabled=true;
+        for(const [index,form] of forms.entries()){
+          const data=new FormData(form);
+          status.textContent='Scanning '+(index+1)+' of '+forms.length+' · '+form.closest('tr').cells[0].textContent;
+          try{
+            const result=await fetch(form.action,{method:'POST',body:data,headers:{Accept:'application/json'}});
+            const snapshot=await result.json();
+            if(!result.ok||!snapshot.ok)failed.push(data.get('source'));
+            form.closest('tr').cells[2].textContent=snapshot.summary;
+          }catch{failed.push(data.get('source'));}
+        }
+        status.textContent=(forms.length-failed.length)+' of '+forms.length+' sources completed'+(failed.length?' · Review '+failed.join(', '):'');
+        button.disabled=false;
+      };
+    </script>`:"";
+  return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
     requests.map(r=>'<p>'+esc(r.name)+' · '+esc(r.detail)+' · '+esc(r.requested)+'</p>').join(""));
 }
 function money(rate:unknown) { return (typeof rate==="number" || typeof rate==="string" && rate.trim()) && Number.isFinite(Number(rate)) && Number(rate)>=0 ? Number(rate):undefined; }
@@ -223,6 +260,10 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const s=(await sourcesFor(db)).find(x=>x.id===data.get("source"));
       if(!s)return new Response("Unknown source",{status:400});
       await scanSource(env,s,at);await auditSource(env,s,at);
+      if(request.headers.get("accept")==="application/json"){
+        const run=(await db.prepare("SELECT * FROM market_runs WHERE source=? AND at=? ORDER BY kind").bind(s.id,at).all<Run>()).results;
+        return Response.json({ok:run.length>0&&run.every(r=>r.status==="ok"),summary:run.map(r=>[r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · ")).join("\n")},{headers:{"cache-control":"no-store"}});
+      }
     }else if(action==="review"){
       const key=String(data.get("model")), decision=String(data.get("decision"));
       if(!decisions.includes(decision)||!await db.prepare("SELECT 1 FROM market_offers WHERE model_key=? LIMIT 1").bind(key).first())return new Response("Invalid review",{status:400});
@@ -286,7 +327,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const vendor=key.split("/")[0];
       const origin=g.sources.filter(s=>!aggregators.has(s)), platform=g.sources.filter(s=>aggregators.has(s));
       const verified=origin.some(s=>originalVendors[s]===vendor);
-      const family=key.split("/").at(-1)?.startsWith("claude-")?"Claude":g.family;
+      const family=modelFamily(key,g.family);
       const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(originalVendors[b.source]===vendor)-Number(originalVendors[a.source]===vendor)||a.listed!.localeCompare(b.listed!))[0];
       const lifecycle=(field:"deprecated"|"eol")=>[...new Set(g.dates.filter(r=>r[field]).map(r=>r[field]+" ("+(names.get(r.source)??r.source)+")"))].join(", ")||"Unknown";
       return [link(parameter("model",key),key),...[
