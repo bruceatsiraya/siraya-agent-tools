@@ -26,18 +26,83 @@ const aggregators=new Set(["openrouter","infron","aws","azure"]);
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
 const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review"];
 function report(rows:string[][]) {
-  return '<label><input type="checkbox" id="group-family"> Group by family</label> <button id="clear-filters" type="button">Clear filters</button><p id="row-count" aria-live="polite"></p>'+
-    table(reportHeaders,rows).replace('</thead>','<tr>'+reportHeaders.map((h,i)=>'<th><input data-filter="'+i+'" aria-label="Filter '+h+'" placeholder="Filter" size="11"></th>').join('')+'</tr></thead>')+
+  return `<style>
+    body.site-app main.market{max-width:none;padding:18px clamp(12px,1.3vw,24px) 48px;font-size:13px;line-height:1.4}
+    .market h1,.market h2{margin:0 0 8px}.market p{margin:8px 0}
+    .market .report-table table{table-layout:fixed;min-width:860px;font-size:12px}
+    .market .report-table th,.market .report-table td{padding:6px;overflow-wrap:anywhere}
+    .report-table th:first-child{width:22%}
+    .market .report-toolbar,.market .report-filters{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:8px 0}
+    .market .report-filter{position:relative;margin:0}
+    .report-filter summary{cursor:pointer;background:white;border:1px solid #bac8d4;border-radius:6px;padding:4px 7px}
+    .report-filter[open] summary,.report-filter[data-active] summary{border-color:#116d63;color:#116d63}
+    .report-filter-panel{position:absolute;z-index:10;width:min(280px,80vw);padding:8px;background:white;border:1px solid #bac8d4;border-radius:8px;box-shadow:0 6px 20px #182b4529}
+    body.site-app .report-filter-panel input[type=search],body.site-app .market .report-toolbar button,body.site-app .report-filter-panel button{font-size:12px;padding:4px 6px}
+    .report-filter-panel input[type=search]{width:100%;margin-bottom:6px}
+    .report-options{max-height:220px;overflow:auto;margin-top:5px}
+    .report-options label{display:flex;align-items:flex-start;gap:6px;padding:3px;overflow-wrap:anywhere}
+  </style><div class="report-toolbar"><label><input type="checkbox" id="group-family"> Group by family</label><button id="clear-filters" type="button">Clear filters</button><span id="row-count" aria-live="polite"></span></div>
+  <div class="report-filters" aria-label="Column filters">`+
+    reportHeaders.map(h=>'<details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search, e.g. Google, OpenAI"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details>').join("")+'</div>'+
+    table(reportHeaders,rows).replace('<section>','<section class="report-table">')+
     `<script>
-    const grid=document.querySelector('.market table'), body=grid.tBodies[0];
-    const rows=Array.from(body.rows), filters=Array.from(grid.querySelectorAll('[data-filter]'));
+    const grid=document.querySelector('.report-table table'), body=grid.tBodies[0];
+    const rows=Array.from(body.rows);
+    const values=rows.map(row=>Array.from(row.cells,(cell,i)=>{
+      const value=cell.textContent.trim();
+      return [2,3,4,9,10].includes(i)&&value?value.split(', '):[value];
+    }));
+    const filters=Array.from(document.querySelectorAll('.report-filter'),(menu,i)=>{
+      const search=menu.querySelector('input'), summary=menu.querySelector('summary'), title=summary.textContent;
+      const options=[...new Set(values.flatMap(row=>row[i]))].sort((a,b)=>a.localeCompare(b));
+      const selected=new Set();
+      let queries=[];
+      let selectionActive=false;
+      function render(){
+        const matching=options.filter(value=>!queries.length||queries.some(q=>(value||'(Blank)').toLowerCase().includes(q)));
+        const list=menu.querySelector('.report-options');
+        list.replaceChildren(...matching.map(value=>{
+          const label=document.createElement('label'), check=document.createElement('input');
+          check.type='checkbox';check.checked=selected.has(value);
+          check.onchange=()=>{selectionActive=true;if(check.checked)selected.add(value);else selected.delete(value);refresh();};
+          label.append(check,value||'(Blank)');return label;
+        }));
+      }
+      function refresh(){
+        const active=selectionActive||queries.length>0;
+        menu.toggleAttribute('data-active',active);
+        summary.textContent=title+(active?' ('+(selected.size+queries.length)+')':'');
+        update();
+      }
+      search.oninput=()=>{queries=search.value.toLowerCase().split(/[,;\\n]+/).map(q=>q.trim()).filter(Boolean);render();refresh();};
+      menu.querySelectorAll('[data-action]').forEach(button=>button.onclick=()=>{
+        const action=button.dataset.action;
+        selectionActive=action!=='clear';
+        if(action==='clear'){selected.clear();}
+        else for(const value of options){if(action==='invert'&&selected.has(value))selected.delete(value);else selected.add(value);}
+        search.value='';queries=[];render();refresh();
+      });
+      menu.addEventListener('toggle',()=>{
+        if(!menu.open)return;
+        document.querySelectorAll('.report-filter[open]').forEach(other=>{if(other!==menu)other.open=false;});
+        render();
+        const panel=menu.querySelector('.report-filter-panel');
+        panel.style.right='auto';
+        if(panel.getBoundingClientRect().right>document.documentElement.clientWidth-8)panel.style.right='0';
+      });
+      return {matches:cells=>cells.some(value=>(!selectionActive&&!queries.length)||selected.has(value)||queries.some(q=>(value||'(Blank)').toLowerCase().includes(q))),
+        clear:()=>{selected.clear();selectionActive=false;search.value='';queries=[];menu.removeAttribute('data-active');summary.textContent=title;}};
+    });
+    document.addEventListener('click',event=>document.querySelectorAll('.report-filter[open]').forEach(menu=>{if(!menu.contains(event.target))menu.open=false;}));
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'){const menu=document.querySelector('.report-filter[open]');if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
+    const rowValues=new Map(rows.map((row,i)=>[row,values[i]]));
     const grouping=document.getElementById('group-family');
     function update(){
       body.querySelectorAll('[data-family]').forEach(row=>row.remove());
       const ordered=grouping.checked?[...rows].sort((a,b)=>a.cells[1].textContent.localeCompare(b.cells[1].textContent)):rows;
       let count=0,last;
       for(const row of ordered){
-        row.hidden=!filters.every((field,i)=>row.cells[i].textContent.toLowerCase().includes(field.value.trim().toLowerCase()));
+        row.hidden=!filters.every((filter,i)=>filter.matches(rowValues.get(row)[i]));
         body.append(row);
         if(row.hidden)continue;
         count++;
@@ -51,9 +116,8 @@ function report(rows:string[][]) {
       }
       document.getElementById('row-count').textContent=count+' of '+rows.length+' models';
     }
-    filters.forEach(field=>field.addEventListener('input',update));
     grouping.addEventListener('change',update);
-    document.getElementById('clear-filters').onclick=()=>{filters.forEach(field=>field.value='');update();};
+    document.getElementById('clear-filters').onclick=()=>{filters.forEach(filter=>filter.clear());update();};
     update();
     </script>`;
 }
