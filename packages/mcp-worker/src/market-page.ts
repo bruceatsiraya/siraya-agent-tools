@@ -2,7 +2,7 @@ import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { identity, knownOutput, type Offer } from "./market-reader.js";
-import { sourcesFor, discover } from "./market-discovery.js";
+import { sourcesFor, discover, isKlingRequest } from "./market-discovery.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -14,7 +14,7 @@ const response=(body:string)=>new Response(body,{headers:{"content-type":"text/h
 function layout(body:string) {
   return response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Model market · SIRAYA</title><style>'+siteStyles+
     '*{box-sizing:border-box}.market nav,.market form{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}.market a{color:#12675e}.market table{border-collapse:collapse;width:100%;background:white}.market td,.market th{padding:10px;border-bottom:1px solid #dae1e9;text-align:left;vertical-align:top}.market section{overflow:auto}.market pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.market input,.market select,.market button{padding:7px;border:1px solid #bac8d4}.market details{margin:8px 0}.market .muted{color:#54677d}.market code{overflow-wrap:anywhere}</style><body class="site-app">'+siteSidebar("/market")+
-    '<main id="site-main" class="market"><h1>Model market</h1><nav>'+link("/market","Unlisted candidates")+link("/market?tab=all","All models")+link("/market?tab=sources","Sources and scan history")+'</nav>'+body+'</main></body></html>');
+    '<main id="site-main" class="market"><h1>Model market</h1><nav>'+link("/market","Unlisted candidates")+link("/market?tab=all","All models")+link("/market?tab=hourly","Hourly updates")+link("/market?tab=sources","Sources and scan history")+'</nav>'+body+'</main></body></html>');
 }
 const table=(cols:string[],rows:string[][])=>'<section><table><thead><tr>'+cols.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></section>';
 type Run={source:string;kind:string;at:string;status:string;count:number;detail:string};
@@ -24,7 +24,7 @@ const decisions=["待評估","評估中","計畫上架","暫緩"];
 const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
 const aggregators=new Set(["openrouter","infron","aws","azure"]);
-const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
+const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent",kling:"kuaishou"};
 function modelFamily(key:string,fallback:string){
   const id=key.split("/").at(-1)!.toLowerCase();
   const families:[RegExp,string][]=[
@@ -190,7 +190,58 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
       };
     </script>`:"";
   return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
-    requests.map(r=>'<p>'+esc(r.name)+' · '+esc(r.detail)+' · '+esc(r.requested)+'</p>').join(""));
+    requests.map(r=>'<p>'+esc(r.name)+' · '+esc(isKlingRequest(r.name)?"Enabled as Kling AI":r.detail)+' · '+esc(r.requested)+'</p>').join(""));
+}
+async function hourlyPage(env:MarketEnv,selected:string|null) {
+  const db=env.SIRAYA_METADATA;
+  const now=new Date();
+  now.setUTCMinutes(0,0,0);
+  const hours=Array.from({length:168},(_,i)=>new Date(now.getTime()-i*3600000).toISOString());
+  const start=selected&&hours.includes(selected)?selected:hours[0];
+  const end=new Date(Date.parse(start)+3600000).toISOString();
+  const time=new Intl.DateTimeFormat("en-SG",{timeZone:"Asia/Singapore",dateStyle:"medium",timeStyle:"short"});
+  const sources=await sourcesFor(db);
+  const names=new Map(sources.map(s=>[s.id,s.name]));
+  const [runs,changes]=await Promise.all([
+    db.prepare("SELECT * FROM market_runs WHERE at>=? AND at<? ORDER BY at DESC").bind(start,end).all<Run>(),
+    db.prepare(`SELECT r.source,r.id,r.at,r.payload,o.model_key,o.baseline,v.decision,
+      (SELECT min(first_seen) FROM market_offers WHERE model_key=o.model_key) model_first,
+      (SELECT p.payload FROM market_revisions p WHERE p.source=r.source AND p.id=r.id AND p.at<r.at ORDER BY p.at DESC LIMIT 1) previous
+      FROM market_revisions r JOIN market_offers o ON o.source=r.source AND o.id=r.id
+      LEFT JOIN market_reviews v ON v.model_key=o.model_key
+      WHERE r.at>=? AND r.at<? ORDER BY r.at DESC,r.source,r.id`).bind(start,end)
+      .all<{source:string;id:string;at:string;payload:string;model_key:string;baseline:number;decision:string|null;model_first:string;previous:string|null}>()
+  ]);
+  const catalogues=new Map<string,Run>();
+  for(const run of runs.results)if(run.kind==="catalog"&&!catalogues.has(run.source))catalogues.set(run.source,run);
+  const completed=sources.filter(s=>catalogues.get(s.id)?.status==="ok").length;
+  const failed=sources.filter(s=>catalogues.get(s.id)?.status==="failed").length;
+  const pending=sources.length-completed-failed;
+  const events=changes.results.flatMap(row=>{
+    const current=JSON.parse(row.payload) as Offer;
+    const previous=row.previous?JSON.parse(row.previous) as Offer:null;
+    const compare=(o:Offer)=>JSON.stringify([o.rate,o.outputs,o.inputs,o.listed,o.deprecated,o.eol,o.lifecycle,o.idType,o.apiId]);
+    if(previous&&compare(previous)===compare(current))return [];
+    const type=previous?"Model data changed":row.baseline?"Baseline import":row.at===row.model_first?"New model":"New source for model";
+    return [{...row,key:current.key||row.model_key,type}];
+  });
+  const docs=(await db.prepare("SELECT source,kind,at,digest FROM market_documents WHERE at>=? AND at<? ORDER BY at DESC").bind(start,end).all<Doc>()).results;
+  const hourForm='<form action="/market"><input type="hidden" name="tab" value="hourly"><label>Scan hour (SGT) <select name="hour">'+hours.map(h=>'<option value="'+h+'"'+(h===start?' selected':'')+'>'+esc(time.format(new Date(h)))+'</option>').join("")+'</select></label><button>View hour</button></form>';
+  return layout('<h2>Hourly updates</h2>'+hourForm+
+    '<p>'+completed+' of '+sources.length+' sources completed · '+failed+' failed · '+pending+(start===hours[0]?' pending':' had no scan in this hour')+'</p>'+
+    '<p>'+new Set(events.filter(e=>e.type==="New model").map(e=>e.key)).size+' new models · '+
+    events.filter(e=>e.type==="New source for model").length+' new source listings · '+
+    events.filter(e=>e.type==="Model data changed").length+' model changes · '+docs.length+' document updates</p>'+
+    '<h3>Model updates</h3>'+(events.length?table(["Time (SGT)","Update","Model","Source","PM review"],events.map(e=>[
+      esc(time.format(new Date(e.at))),esc(e.type),link(parameter("model",e.key),e.key),esc(names.get(e.source)??e.source),esc(decisionLabel(e.decision??decisions[0]))
+    ])):'<p>No model changes recorded in this hour.</p>')+
+    '<h3>Pricing and API documents</h3>'+(docs.length?table(["Time (SGT)","Source","Document"],docs.map(d=>[
+      esc(time.format(new Date(d.at))),esc(names.get(d.source)??d.source),link(parameter("snapshot",d.digest),d.kind)
+    ])):'<p>No document changes recorded in this hour.</p>')+
+    '<h3>Source status</h3>'+table(["Source","Latest catalogue status","Records","Time (SGT)","Details"],sources.map(s=>{
+      const run=catalogues.get(s.id);
+      return [esc(s.name),esc(run?.status??(start===hours[0]?"Pending":"No scan")),esc(run?.count),run?esc(time.format(new Date(run.at))):"",esc(run?.detail)];
+    })));
 }
 function money(rate:unknown) { return (typeof rate==="number" || typeof rate==="string" && rate.trim()) && Number.isFinite(Number(rate)) && Number(rate)>=0 ? Number(rate):undefined; }
 export function estimate(source:string,offer:Offer,input:number,output:number) {
@@ -233,10 +284,10 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    const related=o.apiId&&o.idType?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
+    const related=o.apiId&&o.idType&&row.source!=="kling"?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
     const accountAccess=accountScoped(row.source)?'<br>'+esc(o.accountCalls?.length?"Inference verified: "+o.accountCalls.map(r=>r.scope+" · "+r.at).join(", "):
       o.accountListings?.length?"Listed by account API: "+o.accountListings.join(", "):"Account access unverified"):"";
-    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType&&row.source!=="kling" ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
       '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
@@ -296,6 +347,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     return new Response(body??"Snapshot unavailable",{status:body?200:404,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
   }
   if(params.get("tab")==="sources")return sourcesPage(env,write);
+  if(params.get("tab")==="hourly")return hourlyPage(env,params.get("hour"));
   if(params.has("model"))return details(env,params.get("model")!,params,write);
   const live=await registry().catch(()=>null);
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);

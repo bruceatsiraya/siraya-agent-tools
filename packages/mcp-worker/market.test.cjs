@@ -39,6 +39,20 @@ test('cost comparison keeps zero pricing, refuses missing and conditional rates'
   assert.equal(estimate('openrouter',{...offer,rate:{prompt:null,completion:'1'}},10,10),undefined);
   assert.equal(estimate('infron',{...offer,rate:{cost_type:1,input_price:1,output_price:2,discount_rules:{'price::gt::5000':1}}},10,10),undefined);
 });
+test('hourly view separates newly discovered models from baseline imports',async()=>{
+  const db=database();
+  const hour=new Date();hour.setUTCMinutes(0,0,0);
+  await persistCatalog(db,'openrouter',new Date(hour.getTime()-1000).toISOString(),[offer]);
+  await persistCatalog(db,'openrouter',hour.toISOString(),[offer,{...offer,id:'grok-new',key:'xai/grok-new'}]);
+  const url=new URL('https://example.org/market?tab=hourly');
+  url.searchParams.set('hour',hour.toISOString());
+  const request=new Request(url,{headers:{authorization:'Bearer test-only'}});
+  const page=await(await marketPage(request,{SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'},async()=>({models:[]}))).text();
+  assert.match(page,/1 of 16 sources completed/);
+  assert.match(page,/1 new models/);
+  assert.match(page,/xai\/grok-new/);
+  assert.doesNotMatch(page,/Baseline import/);
+});
 test('atomic D1 baseline, retry, revisions and authenticated candidate view',async()=>{
   const db=database(),t='2026-12-05T00:00:00Z',later='2026-12-05T01:00:00Z';
   await persistCatalog(db,'openrouter',t,[offer]);

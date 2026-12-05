@@ -69,6 +69,7 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
   try {
     const prices = page && source.page===source.pricing ? page : await getPage(source.pricing);
     await documentSnapshot(env,source,"pricing",at,prices);
+    if(source.id==="kling")await documentSnapshot(env,source,"pricing-image",at,await getPage("https://kling.ai/document-api/pricing/base/image.md"));
     await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status) VALUES(?,?,'pricing','ok')")
       .bind(source.id,at).run();
   } catch(error) {

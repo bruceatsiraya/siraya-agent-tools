@@ -281,7 +281,33 @@ async function cloudVendorCatalogue(source:MarketSource){
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
   let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
-  if(source.id==="alibaba"||source.id==="tencent"){
+  if(source.id==="kling"){
+    page=await getPage(source.page);
+    const docs=[...new Set(page.body.match(/https:\/\/kling\.ai\/document-api\/api\/(?:image|video)\/[\w/-]+\/(?:text-to-video|video-omni|image-generation)\.md/g)??[])];
+    const models=new Map<string,Offer>();
+    for(let i=0;i<docs.length;i+=4){
+      const batch=await Promise.all(docs.slice(i,i+4).map(getPage));
+      for(const doc of batch){
+        const output=doc.url.includes("/api/image/")?"image":"video";
+        for(const m of doc.body.matchAll(/(?:\bPath:\s*[`'"]+|https:\/\/api-singapore\.klingai\.com)\/(text-to-video|omni-video|image-generation)\/(kling-[a-z0-9][\w.-]*)[`'"]/gi)){
+          const apiId=m[2].toLowerCase();
+          const id=output==="image"&&!apiId.startsWith("kling-image-")?apiId.replace(/^kling-/,"kling-image-"):apiId;
+          if(models.has(id))continue;
+          const row=offer(source,id,doc.url,"POST "+source.api+"/"+m[1]+"/"+apiId);
+          row.key=identity(id,"kuaishou");
+          row.family="Kling";
+          row.inputs=["text"];
+          row.outputs=[output];
+          row.apiId=apiId;
+          row.lifecycle="Unknown";
+          row.idType="Documented endpoint";
+          models.set(id,row);
+        }
+      }
+    }
+    offers=[...models.values()];
+  }
+  else if(source.id==="alibaba"||source.id==="tencent"){
     ({offers,page}=await cloudVendorCatalogue(source));
   }
   else if(source.id==="anthropic"){
