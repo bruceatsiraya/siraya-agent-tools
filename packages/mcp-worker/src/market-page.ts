@@ -31,7 +31,7 @@ function modelFamily(key:string,fallback:string){
     [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
     [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
     [/^minimax-h|^hailuo/,"Hailuo"],[/^minimax-/,"MiniMax"],[/^speech-/,"MiniMax Speech"],
-    [/^seedance/,"Seedance"],[/^seedream/,"Seedream"],[/^seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
+    [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
     [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
   ];
   const known=families.find(([pattern])=>pattern.test(id));

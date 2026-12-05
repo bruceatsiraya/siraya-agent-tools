@@ -227,6 +227,36 @@ export async function collect(source: MarketSource) {
     offers = readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
+  const additionalCatalogues:Record<string,{url:string;ids:RegExp}[]> = {
+    xai:[
+      {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
+      {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
+    ],
+    byteplus:[
+      {url:source.pricing,ids:/^(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)$/gim}
+    ]
+  };
+  if(additionalCatalogues[source.id]){
+    const merged=new Map(offers.map(row=>[row.key,row]));
+    for(const extra of additionalCatalogues[source.id]){
+      const doc=await getPage(extra.url);
+      // ModelArk serializes its pricing table cells in the public page document.
+      const content=source.id==="byteplus"
+        ? Array.from(doc.body.matchAll(/\\"insert\\":\\"([a-z0-9.-]+)(?:\\\\n)?\\"/gi),match=>match[1]).join("\n")
+        : doc.body;
+      for(const row of readPage({...source,links:undefined,pattern:extra.ids},content,doc.url)){
+        if(!merged.has(row.key))merged.set(row.key,row);
+      }
+    }
+    offers=[...merged.values()];
+    for(const row of offers){
+      if(/^grok-imagine-image|^(?:dreamina-)?seed(?:ream|edit)-/.test(row.id.toLowerCase()))row.outputs=["image"];
+      if(/^grok-imagine-video|^(?:dreamina-)?seedance-/.test(row.id.toLowerCase()))row.outputs=["video"];
+      if(/^grok-voice-transcribe-/.test(row.id.toLowerCase())){row.inputs=["audio"];row.outputs=["text"];}
+      else if(/^grok-voice-/.test(row.id.toLowerCase()))row.outputs=["audio"];
+      if(/^grok-embedding-/.test(row.id.toLowerCase()))row.outputs=["embedding"];
+    }
+  }
   const supplement:Record<string,string>={google:"https://aistudio.google.com/docs/deprecations.md",openai:"https://developers.openai.com/api/docs/deprecations",byteplus:"https://docs.byteplus.com/en/docs/modelark/lts-mechanism"};
   if(supplement[source.id])offers=applyLifecycle(source,offers,await getPage(supplement[source.id]));
   if(source.id==="anthropic"){
