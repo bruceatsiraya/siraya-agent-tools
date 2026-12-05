@@ -2,7 +2,7 @@ import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { identity, knownOutput, type Offer } from "./market-reader.js";
-import { sourcesFor, discover } from "./market-discovery.js";
+import { sourcesFor, discover, isKlingRequest } from "./market-discovery.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -24,7 +24,7 @@ const decisions=["待評估","評估中","計畫上架","暫緩"];
 const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
 const aggregators=new Set(["openrouter","infron","aws","azure"]);
-const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
+const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent",kling:"kuaishou"};
 function modelFamily(key:string,fallback:string){
   const id=key.split("/").at(-1)!.toLowerCase();
   const families:[RegExp,string][]=[
@@ -190,7 +190,7 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
       };
     </script>`:"";
   return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
-    requests.map(r=>'<p>'+esc(r.name)+' · '+esc(r.detail)+' · '+esc(r.requested)+'</p>').join(""));
+    requests.map(r=>'<p>'+esc(r.name)+' · '+esc(isKlingRequest(r.name)?"Enabled as Kling AI":r.detail)+' · '+esc(r.requested)+'</p>').join(""));
 }
 async function hourlyPage(env:MarketEnv,selected:string|null) {
   const db=env.SIRAYA_METADATA;
@@ -284,10 +284,10 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    const related=o.apiId&&o.idType?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
+    const related=o.apiId&&o.idType&&row.source!=="kling"?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
     const accountAccess=accountScoped(row.source)?'<br>'+esc(o.accountCalls?.length?"Inference verified: "+o.accountCalls.map(r=>r.scope+" · "+r.at).join(", "):
       o.accountListings?.length?"Listed by account API: "+o.accountListings.join(", "):"Account access unverified"):"";
-    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType&&row.source!=="kling" ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
       '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];

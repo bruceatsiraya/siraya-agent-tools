@@ -3,6 +3,9 @@ import {marketSources,type MarketSource} from "./market-sources.js";
 type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string};
 /** New vendors use structured model-detail links until a specialised connector is added. */
 const modelLinks=/\/(?:models?|model-library)\/([a-z0-9][a-z0-9._-]*\d[a-z0-9._-]*)\/?$/i;
+export function isKlingRequest(value:string){
+  return /^(?:kling(?: ai)?|(?:https?:\/\/)?(?:app\.)?kling(?:ai)?\.(?:ai|com)\/?|可灵|可靈)$/i.test(value.trim());
+}
 export async function sourcesFor(db:D1Database):Promise<MarketSource[]> {
   const rows=await db.prepare("SELECT definition FROM market_source_requests WHERE definition IS NOT NULL ORDER BY name").all<{definition:string}>();
   return marketSources.concat(rows.results.map(r=>({...JSON.parse(r.definition) as Definition,links:modelLinks})));
@@ -37,6 +40,10 @@ async function read(url:string) {
 export async function discover(db:D1Database,name:string) {
   try{
     const input=name.trim().toLowerCase();
+    if(isKlingRequest(input)){
+      await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind("Enabled as Kling AI",name).run();
+      return;
+    }
     const providers=await directory();
     const p=providers.find(p=>[p.name.toLowerCase(),p.slug,officialOrigin(p),officialOrigin(p)+"/"].includes(input));
     const origin=p && officialOrigin(p);

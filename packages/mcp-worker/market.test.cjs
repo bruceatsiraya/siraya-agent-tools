@@ -48,7 +48,7 @@ test('hourly view separates newly discovered models from baseline imports',async
   url.searchParams.set('hour',hour.toISOString());
   const request=new Request(url,{headers:{authorization:'Bearer test-only'}});
   const page=await(await marketPage(request,{SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'},async()=>({models:[]}))).text();
-  assert.match(page,/1 of 15 sources completed/);
+  assert.match(page,/1 of 16 sources completed/);
   assert.match(page,/1 new models/);
   assert.match(page,/xai\/grok-new/);
   assert.doesNotMatch(page,/Baseline import/);
