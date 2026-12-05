@@ -12,6 +12,7 @@ export interface Offer {
   listed?: string;
   deprecated?: string;
   eol?: string;
+  lifecycle?: string;
   rate?: Record<string, unknown>;
 }
 export function identity(id: string, owner?: string) {
@@ -145,10 +146,32 @@ async function bedrockPriceCatalog(source:MarketSource) {
   }
   return [...rows.values()];
 }
+export function readClaudeLifecycle(source:MarketSource, html:string, url:string) {
+  const offers:Offer[]=[];
+  const parseDate=(value:string)=>{
+    if(!/^[A-Z][a-z]+ \d{1,2}, \d{4}$/.test(value))return;
+    const date=new Date(value+" UTC");
+    if(Number.isFinite(date.getTime()))return date.toISOString().slice(0,10);
+  };
+  for(const line of visibleText(html).split("\n")){
+    const [id,status,deprecated,eol]=line.split("|").map(cell=>cell.trim().replace(/^`|`$/g,""));
+    if(!/^claude-[\w.-]+$/.test(id)||!["Active","Legacy","Deprecated","Retired"].includes(status))continue;
+    const row=offer(source,id,url,line);
+    row.lifecycle=status;
+    row.deprecated=parseDate(deprecated??"");
+    row.eol=parseDate(eol??"");
+    offers.push(row);
+  }
+  return offers;
+}
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
   let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
-  if(source.id==="aws") offers=await bedrockPriceCatalog(source);
+  if(source.id==="anthropic"){
+    page=await getPage(source.page);
+    offers=readClaudeLifecycle(source,page.body,page.url);
+  }
+  else if(source.id==="aws") offers=await bedrockPriceCatalog(source);
   else if (api) offers = await catalogApi(source);
   else if(source.id==="google") {
     offers=[];
