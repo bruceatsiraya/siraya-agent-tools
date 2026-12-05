@@ -9,6 +9,9 @@ export interface Offer {
   outputs: string[];
   url: string;
   evidence: string;
+  listed?: string;
+  deprecated?: string;
+  eol?: string;
   rate?: Record<string, unknown>;
 }
 export function identity(id: string, owner?: string) {
@@ -39,7 +42,14 @@ export function readPage(source: MarketSource, html: string, url: string) {
   function add(id: string, evidence: string, link = url) {
     if (!id || id.length > 200 || /-(?:models|quickstart)$/.test(id)) return;
     const key = id.toLowerCase();
-    if (!rows.has(key)) rows.set(key, offer(source,id,link,evidence.slice(0,1400)));
+    const row=rows.get(key)??offer(source,id,link,evidence.slice(0,1400));
+    // Require an explicit lifecycle label on a line mentioning only this model.
+    if(source.pattern && [...evidence.matchAll(source.pattern)].length===1){
+      row.listed??=dateOnly(evidence.match(/(?:release date|launched on|listed on)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+      row.deprecated??=dateOnly(evidence.match(/(?:deprecation date|deprecated on)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+      row.eol??=dateOnly(evidence.match(/(?:end of life|shutdown date|retires on|EOL)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+    }
+    rows.set(key,row);
   }
   if (source.links) {
     for (const match of clean.matchAll(/\bhref=["']([^"'<>]+)["']|\]\(([^\s)]+)\)/gi)) {
@@ -84,6 +94,9 @@ async function catalogApi(source: MarketSource) {
       if (typeof id !== "string" || !id) throw Error("Missing model ID");
       if (infron && item.deprecated === true) continue;
       const row = offer(source,id,url,String(item.nickname || item.name || id));
+      row.listed=dateOnly(infron ? item.create_time : item.created);
+      row.deprecated=dateOnly(item.deprecated_at ?? item.deprecation_date);
+      row.eol=dateOnly(item.eol_at ?? item.end_of_life ?? item.shutdown_date);
       const arch = item.architecture as Record<string,unknown> | undefined;
       const input = modalities(infron ? item.input_type : arch?.input_modalities);
       const output = modalities(infron ? item.output_type : arch?.output_modalities);
@@ -99,6 +112,12 @@ async function catalogApi(source: MarketSource) {
     if (payload.data.length === 0) break;
   }
   throw Error("Incomplete catalog pagination");
+}
+function dateOnly(value:unknown) {
+  if(typeof value==="number" && value>0 && value<253402300800) return new Date(value*1000).toISOString().slice(0,10);
+  if(typeof value!=="string")return;
+  const date=value.match(/^\d{4}-\d{2}-\d{2}(?=$|T| )/)?.[0];
+  if(date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date)return date;
 }
 interface PriceProduct {sku:string;attributes:{model?:string;regionCode?:string;provider?:string;usagetype?:string}}
 interface PriceTerm {effectiveDate:string;priceDimensions:Record<string,{unit:string;pricePerUnit:Record<string,string>;description:string}>}
