@@ -47,7 +47,7 @@ function modelFamily(key:string,fallback:string){
   if(!label||/^(?:other|audio|image|video|text|embedding|rerank|unknown)$/.test(label))return "Unclassified";
   return label.replace(/\b\w/g,c=>c.toUpperCase());
 }
-const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle"];
+const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle","ID type"];
 function report(rows:string[][],showAggregators:boolean) {
   const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
   const headers=columns.map(i=>reportHeaders[i]);
@@ -232,14 +232,14 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    return [esc(s.name),esc(o.id)+(o.apiId?'<br>API ID: '+esc(o.apiId):''),esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType ? 'Equivalent / migration target' : 'API ID')+' — '+esc(o.apiId):''),esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
       '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
-      esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown")];
+      esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
   }));
   const vendor=key.split("/")[0];
   const verified=rows.some(row=>originalVendors[row.source]===vendor);
-  const offerHeaders=["Channel","Model ID","Input → output","Text estimate","Terms and sources","Listed","Deprecation","EOL"];
+  const offerHeaders=["Channel","Model ID","Input → output","Text estimate","Terms and sources","Listed","Deprecation","EOL","ID type"];
   const origins=parts.filter((_,i)=>!aggregators.has(rows[i].source));
   const platforms=parts.filter((_,i)=>aggregators.has(rows[i].source))
     .map(row=>[...row,verified?"Origin confirmed":"Needs verification"]);
@@ -297,7 +297,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");
   const similar=new Set(live?.models.map(m=>looseId(m.id))??[]);
-  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
+  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,json_extract(o.payload,'$.idType') id_type,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;id_type:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
   const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
   for(const r of rows){
     const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
@@ -316,18 +316,18 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const showAggregators=params.get("source")==="aggregators";
   const sourceTab=(value:string,label:string,current:boolean)=>'<a '+(current?'aria-current="page" style="font-weight:700" ':'')+'href="/market?'+esc(new URLSearchParams({tab:all?"all":"candidates",source:value}).toString())+'">'+label+'</a>';
   const sourceTabs='<nav aria-label="Model source type">'+sourceTab("origin","Origin providers",!showAggregators)+sourceTab("aggregators","Aggregators",showAggregators)+'</nav>';
-  const today=new Date().toISOString().slice(0,10);
+  const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
   function lifecycleStatus(key:string, dates:typeof rows) {
     const original=dates.filter(row=>originalVendors[row.source]===key.split("/")[0]);
     const statusFor=(r:typeof rows[number])=>{
       if(r.lifecycle==="Retired"||r.eol && r.eol<=today)return "Retired";
       if(r.lifecycle==="Deprecated"||r.deprecated && r.deprecated<=today||r.eol)return "Deprecated";
-      return r.lifecycle==="Legacy"?"Legacy":"Active";
+      return r.lifecycle==="Unknown"?"Unknown":r.lifecycle==="Legacy"?"Legacy":"Active";
     };
     const states=(original.length?original:dates.filter(r=>aggregators.has(r.source)===showAggregators)).map(statusFor);
     return (["Active","Legacy","Deprecated","Retired"] as const).find(state=>states.includes(state))??"Unknown";
   }
-  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&lifecycleStatus(key,g.dates)!=="Retired")&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
+  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&!["Retired","Unknown"].includes(lifecycleStatus(key,g.dates)))&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
   const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
   return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
     sourceTabs+report(cards.map(([key,g])=>{
@@ -341,7 +341,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
         family,knownOutput(key)??[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
         platform.map(s=>names.get(s)??s).join(", "),verified?"Origin confirmed":"Needs verification",
         state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
-        lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision),lifecycleStatus(key,g.dates)
+        lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision),lifecycleStatus(key,g.dates),[...new Set(g.dates.filter(r=>r.id_type).map(r=>r.id_type))].join(", ")||"—"
       ].map(esc)];
     }),showAggregators));
 }
