@@ -49,11 +49,11 @@ test('atomic D1 baseline, retry, revisions and authenticated candidate view',asy
   assert.equal(db.prepare("SELECT baseline FROM market_offers WHERE id='grok-5'").first().baseline,0);
   await assert.rejects(persistCatalog(db,'openrouter',later,[]));
   const env={SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'};
-  const get=()=>new Request('https://example.org/market',{headers:{authorization:'Bearer test-only'}});
+  const get=()=>new Request('https://example.org/market?source=aggregators',{headers:{authorization:'Bearer test-only'}});
   const live=()=>Promise.resolve({models:[{id:'grok-4'}]});
   assert.equal((await marketPage(new Request('https://example.org/market'),env,live)).status,302);
   const page=await(await marketPage(get(),env,live)).text();
-  assert.equal((page.match(/class="report-filter"/g)??[]).length,13);
+  assert.equal((page.match(/class="report-filter"/g)??[]).length,12);
   assert.match(page,/Select all<\/button>/);
   assert.match(page,/class="report-table"/);
   assert.doesNotThrow(()=>new Function(page.match(/<script>([\s\S]*?)<\/script>/)[1]));

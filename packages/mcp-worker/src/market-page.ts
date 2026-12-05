@@ -25,7 +25,9 @@ const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??valu
 const aggregators=new Set(["openrouter","infron","aws","azure"]);
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
 const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review"];
-function report(rows:string[][]) {
+function report(rows:string[][],showAggregators:boolean) {
+  const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
+  const headers=columns.map(i=>reportHeaders[i]);
   return `<style>
     body.site-app main.market{max-width:none;padding:18px clamp(12px,1.3vw,24px) 48px;font-size:13px;line-height:1.4}
     .market h1,.market h2{margin:0 0 8px}.market p{margin:8px 0}
@@ -43,14 +45,14 @@ function report(rows:string[][]) {
     .report-options label{display:flex;align-items:flex-start;gap:6px;padding:3px;overflow-wrap:anywhere}
   </style><div class="report-toolbar"><label><input type="checkbox" id="group-family"> Group by family</label><button id="clear-filters" type="button">Clear filters</button><span id="row-count" aria-live="polite"></span></div>
   <div class="report-filters" aria-label="Column filters">`+
-    reportHeaders.map(h=>'<details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search, e.g. Google, OpenAI"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details>').join("")+'</div>'+
-    table(reportHeaders,rows).replace('<section>','<section class="report-table">')+
+    headers.map(h=>'<details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search, e.g. Google, OpenAI"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details>').join("")+'</div>'+
+    table(headers,rows.map(row=>columns.map(i=>row[i]))).replace('<section>','<section class="report-table">')+
     `<script>
     const grid=document.querySelector('.report-table table'), body=grid.tBodies[0];
     const rows=Array.from(body.rows);
     const values=rows.map(row=>Array.from(row.cells,(cell,i)=>{
       const value=cell.textContent.trim();
-      return [2,3,4,9,10].includes(i)&&value?value.split(', '):[value];
+      return [2,3,8,9].includes(i)&&value?value.split(', '):[value];
     }));
     const filters=Array.from(document.querySelectorAll('.report-filter'),(menu,i)=>{
       const search=menu.querySelector('input'), summary=menu.querySelector('summary'), title=summary.textContent;
@@ -258,10 +260,13 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     if(similar.has(looseId(key)) || sources.every(s=>s==="aws"))return "Identity needs review";
     return "Unmatched";
   }
-  const cards=[...groups].filter(([key,g])=>all||state(key,g.sources)==="Unmatched").sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
+  const showAggregators=params.get("source")==="aggregators";
+  const sourceTab=(value:string,label:string,current:boolean)=>'<a '+(current?'aria-current="page" style="font-weight:700" ':'')+'href="/market?'+esc(new URLSearchParams({tab:all?"all":"candidates",source:value}).toString())+'">'+label+'</a>';
+  const sourceTabs='<nav aria-label="Model source type">'+sourceTab("origin","Origin providers",!showAggregators)+sourceTab("aggregators","Aggregators",showAggregators)+'</nav>';
+  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched")&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
   const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
   return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
-    report(cards.map(([key,g])=>{
+    sourceTabs+report(cards.map(([key,g])=>{
       const vendor=key.split("/")[0];
       const origin=g.sources.filter(s=>!aggregators.has(s)), platform=g.sources.filter(s=>aggregators.has(s));
       const verified=origin.some(s=>originalVendors[s]===vendor);
@@ -274,5 +279,5 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
         state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
         lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision)
       ].map(esc)];
-    })));
+    }),showAggregators));
 }
