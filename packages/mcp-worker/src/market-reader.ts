@@ -16,6 +16,8 @@ export interface Offer {
   lifecycle?: string;
   apiId?: string;
   idType?: string;
+  accountListings?: string[];
+  accountCalls?: {scope:string;at:string}[];
   rate?: Record<string, unknown>;
 }
 export function knownOutput(key:string):string|undefined {

@@ -1,8 +1,9 @@
 import { collect, getPage, visibleText, type Offer } from "./market-reader.js";
+import { verifyAccountAccess } from "./market-account-access.js";
 import { sourcesFor } from "./market-discovery.js";
 import { type MarketSource } from "./market-sources.js";
 
-export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace }
+export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message.slice(0,350) : "Scan failed"; }
 async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string, at:string, page:{url:string;body:string}) {
   let text = visibleText(page.body);
@@ -55,7 +56,10 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
   try {
     const data = await collect(source);
     page = data.page;
+    const access=await verifyAccountAccess(env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
     await persistCatalog(env.SIRAYA_METADATA,source.id,at,data.offers);
+    if(access)await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count,detail) VALUES(?,?,'account',?,?,?)")
+      .bind(source.id,at,access.status,access.count,access.detail).run();
   } catch(error) {
     await env.SIRAYA_METADATA.prepare("INSERT OR IGNORE INTO market_runs(source,at,kind,status,detail) VALUES(?,?,'catalog','failed',?)")
       .bind(source.id,at,errorMessage(error)).run();

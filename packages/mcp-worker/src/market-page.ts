@@ -5,6 +5,7 @@ import { identity, knownOutput, type Offer } from "./market-reader.js";
 import { sourcesFor, discover } from "./market-discovery.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
+import {accountScoped} from "./market-account-access.js";
 
 const esc=(v:unknown)=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const link=(url:string,label:string)=>'<a href="'+esc(url)+'">'+esc(label)+'</a>';
@@ -232,7 +233,10 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType ? 'Equivalent / migration target' : 'API ID')+' — '+esc(o.apiId):''),esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    const related=o.apiId&&o.idType?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
+    const accountAccess=accountScoped(row.source)?'<br>'+esc(o.accountCalls?.length?"Inference verified: "+o.accountCalls.map(r=>r.scope+" · "+r.at).join(", "):
+      o.accountListings?.length?"Listed by account API: "+o.accountListings.join(", "):"Account access unverified"):"";
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
       '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
@@ -297,7 +301,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");
   const similar=new Set(live?.models.map(m=>looseId(m.id))??[]);
-  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,json_extract(o.payload,'$.idType') id_type,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;id_type:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
+  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,json_extract(o.payload,'$.idType') id_type,json_extract(o.payload,'$.accountCalls') account_calls,json_extract(o.payload,'$.apiId') api_id,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;id_type:string|null;account_calls:string|null;api_id:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
   const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
   for(const r of rows){
     const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
@@ -327,7 +331,17 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     const states=(original.length?original:dates.filter(r=>aggregators.has(r.source)===showAggregators)).map(statusFor);
     return (["Active","Legacy","Deprecated","Retired"] as const).find(state=>states.includes(state))??"Unknown";
   }
-  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&!["Retired","Unknown"].includes(lifecycleStatus(key,g.dates)))&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
+  function qualifies(key:string,dates:typeof rows){
+    const provider=key.split("/")[0];
+    const lifecycle=lifecycleStatus(key,dates);
+    if(!accountScoped(provider))return !["Retired","Unknown"].includes(lifecycle);
+    return lifecycle==="Active"&&dates.some(row=>row.source===provider&&!row.api_id&&row.id_type!=="Historical API ID"&&
+      (JSON.parse(row.account_calls??"[]") as {at:string}[]).some(probe=>{
+        const age=Date.now()-Date.parse(probe.at);
+        return age>=0&&age<=2*60*60*1000;
+      }));
+  }
+  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&qualifies(key,g.dates))&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
   const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
   return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
     sourceTabs+report(cards.map(([key,g])=>{
