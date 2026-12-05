@@ -14,7 +14,17 @@ export interface Offer {
   deprecated?: string;
   eol?: string;
   lifecycle?: string;
+  apiId?: string;
   rate?: Record<string, unknown>;
+}
+export function knownOutput(key:string):string|undefined {
+  const id=key.split("/").at(-1)!.toLowerCase();
+  if(/text-embedding|(?:^|-)embedding(?:-|$)/.test(id))return "embedding";
+  if(/moderation/.test(id))return "classification";
+  if(/^(?:(?:dola-|dreamina-)?seed(?:ream|edit)|cogview|glm-image|chatgpt-image|image-\d)/.test(id))return "image";
+  if(/^(?:(?:dola-|dreamina-)?seedance|cogvideox|video-\d)|^wan[\d.]+-.*video/.test(id))return "video";
+  if(/^(?:music-\d|speech-\d|tts-|cosyvoice-)|(?:^|-)tts(?:-|$)/.test(id))return "audio";
+  if(/^(?:whisper-|paraformer-)|(?:^|-)(?:asr|transcribe)(?:-|$)/.test(id))return "text";
 }
 export function identity(id: string, owner?: string) {
   const full = id.toLowerCase();
@@ -227,6 +237,61 @@ export async function collect(source: MarketSource) {
     offers = readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
+  const vendorDocs:Record<string,string[]> = {
+    deepseek:["https://api-docs.deepseek.com/updates/"],
+    moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
+    minimax:["https://platform.minimax.io/docs/faq/models.md"],
+    zai:["https://docs.z.ai/api-reference/image/generate-image.md","https://docs.z.ai/api-reference/video/generate-video.md"],
+    alibaba:["https://www.alibabacloud.com/help/en/model-studio/model-release-notes.md","https://www.alibabacloud.com/help/en/model-studio/model-depreciation"],
+    tencent:["https://cloud.tencent.com/document/product/1823/130055/","https://cloud.tencent.com/document/product/1823/135600"]
+  };
+  if(vendorDocs[source.id]){
+    const merged=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
+    for(const url of vendorDocs[source.id]){
+      const doc=await getPage(url);
+      const content=doc.body.includes("<html")?visibleText(doc.body):doc.body;
+      let section="";
+      let publicationDate:string|undefined;
+      for(const line of content.split("\n")){
+        if(/^\s*#{1,6} /.test(line))section=line.trim();
+        const headingDate=line.trim().match(/^(?:#{1,6}\s+)?(?:Date:\s*)?(\d{4}-\d{2}-\d{2})(?:\s|$)/)?.[1];
+        if(headingDate)publicationDate=dateOnly(headingDate);
+        // Catalogue rows and explicit version identifiers exclude article slugs and prose.
+        const ids=source.id==="moonshot"?line.match(/(?<=`)(?:kimi-|moonshot-v)[\w.-]+(?=`)/gi)
+          :source.id==="minimax"?line.match(/(?<=\|\s|\[)(?:MiniMax-[MH][\w.-]+|(?:speech|music|image|video)-\d[\w.-]*)(?=\s*\||\])/gi)
+          :source.pattern?line.match(source.pattern):null;
+        if(!ids||(!/\||`/.test(line)&&!["zai","deepseek","alibaba"].includes(source.id)))continue;
+        for(const raw of ids){
+          const id=raw.toLowerCase().replace(/[.-]+$/,"");
+          if(/(?:-models|-series|-quickstart|-api|-latest-model)$/.test(id)||id.length>70)continue;
+          if(source.id==="deepseek"&&!/^deepseek-(?:chat|reasoner|flash|v\d[^ ]*\d|v\d(?:\.\d+)*-(?:pro|flash))$/.test(id))continue;
+          const existing=merged.get(id);
+          const row=existing??offer(source,raw,doc.url,line.slice(0,1400));
+          if(source.id==="moonshot"&&/deprecated models/i.test(section)){
+            row.lifecycle="Deprecated";row.url=doc.url;row.evidence=line.slice(0,1400);
+          }
+          if((source.id==="alibaba"&&/release-notes/.test(url)||source.id==="deepseek")&&
+             publicationDate&&/\b(?:officially release|launched|now available|has been upgraded to)\b/i.test(line)&&!row.listed){
+            row.listed=publicationDate;row.listedUrl=doc.url;
+          }
+          if(source.id==="deepseek"&&id==="deepseek-v4.1-flash-1017"&&/use\s+[`"]?deepseek-flash/i.test(line)){
+            row.apiId="deepseek-flash";row.evidence=line.slice(0,1400);row.url=doc.url;
+          }
+          merged.set(id,row);
+        }
+      }
+    }
+    if(source.id==="minimax"){
+      const notes=await getPage(vendorDocs.minimax[0]);
+      if(/November 18, 2026:\*\* These models will be retired/i.test(notes.body)){
+        for(const [id,row] of merged)if(/^minimax-m2\.[57](?:-highspeed)?$/.test(id)){
+          row.eol="2026-11-18";row.url=notes.url;
+          row.evidence="Pay-as-you-go API retirement notice: November 18, 2026.";
+        }
+      }
+    }
+    offers=[...merged.values()].filter(row=>!/^music-\d[\d.]*-[a-z]+-[a-z]+/i.test(row.id));
+  }
   const additionalCatalogues:Record<string,{url:string;ids:RegExp}[]> = {
     xai:[
       {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
@@ -271,6 +336,10 @@ export async function collect(source: MarketSource) {
       const row=model&&byId.get(model[1]);
       if(row&&!row.listed){row.listed=date;row.listedUrl=notes.url;}
     }
+  }
+  for(const row of offers){
+    const output=knownOutput(row.key);
+    if(output)row.outputs=[output];
   }
   return {offers, page};
 }
