@@ -11,15 +11,52 @@ const link=(url:string,label:string)=>'<a href="'+esc(url)+'">'+esc(label)+'</a>
 const parameter=(k:string,v:string)=>"/market?"+new URLSearchParams({[k]:v});
 const response=(body:string)=>new Response(body,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"private, no-store"}});
 function layout(body:string) {
-  return response('<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>模型市場 · SIRAYA</title><style>'+siteStyles+
+  return response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Model market · SIRAYA</title><style>'+siteStyles+
     '*{box-sizing:border-box}.market nav,.market form{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}.market a{color:#12675e}.market table{border-collapse:collapse;width:100%;background:white}.market td,.market th{padding:10px;border-bottom:1px solid #dae1e9;text-align:left;vertical-align:top}.market section{overflow:auto}.market pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.market input,.market select,.market button{padding:7px;border:1px solid #bac8d4}.market details{margin:8px 0}.market .muted{color:#54677d}.market code{overflow-wrap:anywhere}</style><body class="site-app">'+siteSidebar("/market")+
-    '<main id="site-main" class="market"><h1>模型市場</h1><nav>'+link("/market","未上架候選")+link("/market?tab=all","全部模型")+link("/market?tab=sources","來源與掃描紀錄")+'</nav>'+body+'</main></body></html>');
+    '<main id="site-main" class="market"><h1>Model market</h1><nav>'+link("/market","Unlisted candidates")+link("/market?tab=all","All models")+link("/market?tab=sources","Sources and scan history")+'</nav>'+body+'</main></body></html>');
 }
 const table=(cols:string[],rows:string[][])=>'<section><table><thead><tr>'+cols.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></section>';
 type Run={source:string;kind:string;at:string;status:string;count:number;detail:string};
 type Doc={source:string;kind:string;at:string;url:string;digest:string};
 type Review={decision:string;note:string;actor:string;updated:string};
 const decisions=["待評估","評估中","計畫上架","暫緩"];
+const reviewLabels=["Pending review","In review","Planned","Deferred"];
+const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
+const aggregators=new Set(["openrouter","infron","aws","azure"]);
+const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent"};
+const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review"];
+function report(rows:string[][]) {
+  return '<label><input type="checkbox" id="group-family"> Group by family</label> <button id="clear-filters" type="button">Clear filters</button><p id="row-count" aria-live="polite"></p>'+
+    table(reportHeaders,rows).replace('</thead>','<tr>'+reportHeaders.map((h,i)=>'<th><input data-filter="'+i+'" aria-label="Filter '+h+'" placeholder="Filter" size="11"></th>').join('')+'</tr></thead>')+
+    `<script>
+    const grid=document.querySelector('.market table'), body=grid.tBodies[0];
+    const rows=Array.from(body.rows), filters=Array.from(grid.querySelectorAll('[data-filter]'));
+    const grouping=document.getElementById('group-family');
+    function update(){
+      body.querySelectorAll('[data-family]').forEach(row=>row.remove());
+      const ordered=grouping.checked?[...rows].sort((a,b)=>a.cells[1].textContent.localeCompare(b.cells[1].textContent)):rows;
+      let count=0,last;
+      for(const row of ordered){
+        row.hidden=!filters.every((field,i)=>row.cells[i].textContent.toLowerCase().includes(field.value.trim().toLowerCase()));
+        body.append(row);
+        if(row.hidden)continue;
+        count++;
+        const family=row.cells[1].textContent;
+        if(grouping.checked&&family!==last){
+          const heading=body.insertRow(row.sectionRowIndex);
+          heading.dataset.family=family;
+          const cell=document.createElement('th');cell.colSpan=filters.length;cell.scope='rowgroup';cell.textContent=family;heading.append(cell);
+          last=family;
+        }
+      }
+      document.getElementById('row-count').textContent=count+' of '+rows.length+' models';
+    }
+    filters.forEach(field=>field.addEventListener('input',update));
+    grouping.addEventListener('change',update);
+    document.getElementById('clear-filters').onclick=()=>{filters.forEach(field=>field.value='');update();};
+    update();
+    </script>`;
+}
 function form(action:string,fields:string,button:string) {
   return '<form method="post" action="/market"><input type="hidden" name="action" value="'+esc(action)+'">'+fields+'<button>'+esc(button)+'</button></form>';
 }
@@ -29,13 +66,14 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
   const runs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_runs) WHERE n=1").all<Run>()).results;
   const docs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_documents) WHERE n<=2").all<Doc>()).results;
   const requests=(await db.prepare("SELECT name,requested,detail FROM market_source_requests ORDER BY requested DESC").all<{name:string;requested:string;detail:string}>()).results;
-  return layout('<h2>來源與掃描紀錄</h2>'+table(["來源","目錄、價格、API","最近掃描（UTC）","最近文件版本","操作"],marketSources.map(s=>{
+  const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>aggregators.has(s.id)===isAggregator).map(s=>{
     const runsFor=runs.filter(r=>r.source===s.id);
-    return [esc(s.name),[link(s.page,"目錄"),link(s.pricing,"價格"),link(s.docs,"介面文件"),s.api?'<code>'+esc(s.api)+'</code>':'公開網頁'].join('<br>'),
-      runsFor.map(r=>esc([r.kind,r.status,r.kind==="catalog"?r.count+" 筆":"",r.at,r.detail].filter(Boolean).join(" · "))).join('<br>')||"等待首掃",
+    return [esc(s.name),[link(s.page,"Catalogue"),link(s.pricing,"Pricing"),link(s.docs,"API documentation"),s.api?'<code>'+esc(s.api)+'</code>':'Public web'].join('<br>'),
+      runsFor.map(r=>esc([r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · "))).join('<br>')||"Awaiting first scan",
       docs.filter(d=>d.source===s.id).map(d=>link(parameter("snapshot",d.digest),d.kind+" · "+d.at)).join("<br>"),
-      write?form("scan",'<input type="hidden" name="source" value="'+s.id+'">',"重掃"):""];
-  }))+(write?form("request",'<label>新增來源名稱或官網 <input name="name" maxlength="240" required></label>',"探索並接入"):"")+
+      write?form("scan",'<input type="hidden" name="source" value="'+s.id+'">',"Rescan"):""];
+  }));
+  return layout('<h2>Sources and scan history</h2><h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
     requests.map(r=>'<p>'+esc(r.name)+' · '+esc(r.detail)+' · '+esc(r.requested)+'</p>').join(""));
 }
 function money(rate:unknown) { return (typeof rate==="number" || typeof rate==="string" && rate.trim()) && Number.isFinite(Number(rate)) && Number(rate)>=0 ? Number(rate):undefined; }
@@ -59,7 +97,7 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
   const db=env.SIRAYA_METADATA;
   const marketSources=await sourcesFor(db);
   const rows=(await db.prepare("SELECT * FROM market_offers WHERE model_key=? ORDER BY source").bind(key).all<Row>()).results;
-  if(!rows.length)return layout("找不到模型");
+  if(!rows.length)return layout("Model not found");
   const count=(k:string,defaultValue:number)=>Math.min(1e9,Math.max(0,Math.floor(Number(params.get(k)??defaultValue)||0)));
   const input=count("input",10000),output=count("output",1000);
   const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key=?").bind(key).first<Review>();
@@ -79,19 +117,27 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    return [esc(s.name),esc(o.id),esc([...o.inputs].join(", ")+" → "+o.outputs.join(", ")),cost===undefined?"需核對條款":"USD "+Number(cost.toPrecision(8)),
-      link(o.url,"擷取來源")+" · "+link(s.pricing,"官方價格")+(doc?" · "+link(parameter("snapshot",doc.digest),"價目快照"):"")+
-      '<details><summary>計價證據與折扣</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
-      esc(row.first_seen)+"<br>"+esc(row.last_seen)];
+    return [esc(s.name),esc(o.id),esc([...o.inputs].join(", ")+" → "+o.outputs.join(", ")),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+      link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
+      '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
+      esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown")];
   }));
+  const vendor=key.split("/")[0];
+  const verified=rows.some(row=>originalVendors[row.source]===vendor);
+  const offerHeaders=["Channel","Model ID","Input → output","Text estimate","Terms and sources","Listed","Deprecation","EOL"];
+  const origins=parts.filter((_,i)=>!aggregators.has(rows[i].source));
+  const platforms=parts.filter((_,i)=>aggregators.has(rows[i].source))
+    .map(row=>[...row,verified?"Origin confirmed":"Needs verification"]);
   const hidden='<input type="hidden" name="model" value="'+esc(key)+'">';
   const siraya=Object.entries(await officialPrices(env.SIRAYA_REGISTRY)).find(([id])=>identity(id)===key);
-  const sirayaPrice=siraya?'<h2>SIRAYA 牌價</h2>'+priceDetails(siraya[1],esc):'';
-  return layout('<h2>'+esc(key)+'</h2><form>'+hidden+'<label>未快取文字輸入 tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>輸出 tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>比較單次請求</button></form>'+
-    table(["通路","模型 ID","輸入 → 輸出","文字估價","條款與來源","首次／最近發現（UTC）"],parts)+
-    sirayaPrice+'<h2>上架評估</h2><p>'+esc(review?[review.decision,review.note,review.actor,review.updated].join(" · "):"待評估")+'</p>'+
-    (write?form("review",hidden+'<select name="decision">'+decisions.map(d=>'<option '+(review?.decision===d?'selected':'')+'>'+d+'</option>').join('')+'</select><input name="note" maxlength="2000" placeholder="評估理由" value="'+esc(review?.note)+'">',"儲存評估"):"")+
-    '<h2>變更紀錄</h2>'+history.map(h=>'<details><summary>'+esc(h.at+" · "+h.source)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(h.payload),null,2))+'</pre></details>').join(""));
+  const sirayaPrice=siraya?'<h2>SIRAYA list prices</h2>'+priceDetails(siraya[1],esc):'';
+  return layout('<h2>'+esc(key)+'</h2><form>'+hidden+'<label>Uncached text input tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>Output tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>Compare request cost</button></form>'+
+    (origins.length?'<h3>Original providers</h3>'+table(offerHeaders,origins):'')+
+    (platforms.length?'<h3>Aggregators</h3>'+table([...offerHeaders,"Origin verification"],platforms):'')+
+    '<details><summary>Review checklist</summary><ol><li>Verify the exact model version and lifecycle dates against official documentation. Record ambiguous aliases and supporting URLs.</li><li>Verify availability for the target region and account, then run a representative request.</li><li>Compare billing for the same workload. Record price, limits, expected margin and any commercial or privacy constraints.</li><li>Record the proposed decision, owner, evidence and follow-up date in the review rationale.</li></ol></details>'+
+    sirayaPrice+'<h2>Listing review</h2><p>'+esc(review?[decisionLabel(review.decision),review.note,review.actor,review.updated].join(" · "):"Pending review")+'</p>'+
+    (write?form("review",hidden+'<select name="decision">'+decisions.map(d=>'<option '+(review?.decision===d?'selected':'')+' value="'+d+'">'+decisionLabel(d)+'</option>').join('')+'</select><input name="note" maxlength="2000" placeholder="Review rationale" value="'+esc(review?.note)+'">',"Save review"):"")+
+    '<h2>Change history</h2>'+history.map(h=>'<details><summary>'+esc(h.at+" · "+h.source)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(h.payload),null,2))+'</pre></details>').join(""));
 }
 export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registry:()=>Promise<SirayaRegistry>) {
   const url=new URL(request.url), params=url.searchParams;
@@ -132,25 +178,37 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");
   const similar=new Set(live?.models.map(m=>looseId(m.id))??[]);
-  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
-  const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string}>();
+  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
+  const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
   for(const r of rows){
-    const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0]};
+    const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
+    g.dates.push(r);
     g.sources.push(r.source);for(const v of JSON.parse(r.outputs))g.outputs.add(v);
     if(r.first_seen<=g.seen){g.seen=r.first_seen;g.baseline=Boolean(r.baseline);}
     groups.set(r.model_key,g);
   }
-  const all=params.get("tab")==="all", q=(params.get("q")??"").trim().toLowerCase();
+  const all=params.get("tab")==="all";
   function state(key:string,sources:string[]) {
-    if(!live?.models.length)return "待同步";
-    if(router.has(key))return "已上架";
-    if(similar.has(looseId(key)) || sources.every(s=>s==="aws"))return "身分待核對";
-    return "未匹配";
+    if(!live?.models.length)return "Router unavailable";
+    if(router.has(key))return "Listed";
+    if(similar.has(looseId(key)) || sources.every(s=>s==="aws"))return "Identity needs review";
+    return "Unmatched";
   }
-  const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="未匹配")&&[key,g.family,...g.outputs,...g.sources].join(" ").toLowerCase().includes(q)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
-  const page=Math.min(Math.max(1,Math.ceil(cards.length/100)),Math.max(1,Math.floor(Number(params.get("p")))||1));
-  const pageLink=(n:number)=>"/market?"+new URLSearchParams({q,tab:all?"all":"candidates",p:String(n)});
-  return layout('<h2>'+(all?'全部模型':'未上架候選')+'</h2><p>'+(!live?.models.length?'Router 清單無法確認，未上架判定暫停。':'依即時 Router 清單及完整模型 ID 比對。候選需 PM 核對版本與別名。')+'</p><form><input type="hidden" name="tab" value="'+(all?'all':'candidates')+'"><input aria-label="搜尋" name="q" placeholder="搜尋模型、family、模態、通路" value="'+esc(q)+'"><button>搜尋</button></form><p>'+cards.length+' 筆 · 第 '+page+' 頁</p>'+
-    table(["模型","Family／輸出","通路","Router","首次發現（UTC）","評估"],cards.slice((page-1)*100,page*100).map(([key,g])=>[link(parameter("model",key),key),esc(g.family+" · "+[...g.outputs].join(", ")),esc(g.sources.join(", ")),state(key,g.sources),esc(g.seen)+(g.baseline?" · 首掃":" · 新發現"),esc(g.decision)]))+
-    '<nav>'+(page>1?link(pageLink(page-1),"上一頁"):"")+(page*100<cards.length?link(pageLink(page+1),"下一頁"):"")+'</nav>');
+  const cards=[...groups].filter(([key,g])=>all||state(key,g.sources)==="Unmatched").sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
+  const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
+  return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
+    report(cards.map(([key,g])=>{
+      const vendor=key.split("/")[0];
+      const origin=g.sources.filter(s=>!aggregators.has(s)), platform=g.sources.filter(s=>aggregators.has(s));
+      const verified=origin.some(s=>originalVendors[s]===vendor);
+      const family=key.split("/").at(-1)?.startsWith("claude-")?"Claude":g.family;
+      const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(originalVendors[b.source]===vendor)-Number(originalVendors[a.source]===vendor)||a.listed!.localeCompare(b.listed!))[0];
+      const lifecycle=(field:"deprecated"|"eol")=>[...new Set(g.dates.filter(r=>r[field]).map(r=>r[field]+" ("+(names.get(r.source)??r.source)+")"))].join(", ")||"Unknown";
+      return [link(parameter("model",key),key),...[
+        family,[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
+        platform.map(s=>names.get(s)??s).join(", "),verified?"Origin confirmed":"Needs verification",
+        state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
+        lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision)
+      ].map(esc)];
+    })));
 }

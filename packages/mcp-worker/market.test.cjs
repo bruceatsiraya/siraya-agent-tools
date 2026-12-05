@@ -55,5 +55,5 @@ test('atomic D1 baseline, retry, revisions and authenticated candidate view',asy
   const page=await(await marketPage(get(),env,live)).text();
   assert.match(page,/xai\/grok-5/);assert.doesNotMatch(page,/xai\/grok-4/);
   const offline=await(await marketPage(get(),env,()=>Promise.reject(new Error()))).text();
-  assert.match(offline,/判定暫停/);assert.doesNotMatch(offline,/xai\/grok-5/);
+  assert.match(offline,/Candidate checks are paused/);assert.doesNotMatch(offline,/xai\/grok-5/);
 });

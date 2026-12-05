@@ -40,19 +40,19 @@ export async function discover(db:D1Database,name:string) {
     const providers=await directory();
     const p=providers.find(p=>[p.name.toLowerCase(),p.slug,officialOrigin(p),officialOrigin(p)+"/"].includes(input));
     const origin=p && officialOrigin(p);
-    if(!origin || !p)throw Error("官方網域尚待核實，可由維護者補充專用來源");
+    if(!origin || !p)throw Error("Official domain needs verification");
     const home=await read(origin);
     const links=siteLinks(home,origin);
     const docs=links.find(u=>/\/\/docs\.|\/docs\/?$|\/developers\/?$/.test(u))??origin;
     if(docs!==origin)links.push(...siteLinks(await read(docs),docs));
     const page=links.find(u=>/\/(?:models|model-library|model-catalog)\/?$/.test(u));
     const pricing=links.find(u=>/\/pricing\/?$/.test(u));
-    if(!page || !pricing)throw Error("已找到官方網站 "+origin+"，模型目錄或價格頁待核對");
-    if(!siteLinks(await read(page),page).some(u=>modelLinks.test(new URL(u).pathname)))throw Error("目錄使用特殊格式，需要專用解析器");
+    if(!page || !pricing)throw Error("Official website found at "+origin+"; catalogue or pricing page needs verification");
+    if(!siteLinks(await read(page),page).some(u=>modelLinks.test(new URL(u).pathname)))throw Error("Catalogue requires a dedicated parser");
     const api=links.find(u=>/\/v\d+\/models\/?$/.test(u));
     const definition={id:"vendor-"+p.slug,name:p.name,page,pricing,docs,api};
-    await db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=?").bind(JSON.stringify(definition),"已啟用",name).run();
+    await db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=?").bind(JSON.stringify(definition),"Enabled",name).run();
   }catch(error){
-    await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind(error instanceof Error?error.message:"探索失敗",name).run();
+    await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind(error instanceof Error?error.message:"Discovery failed",name).run();
   }
 }
