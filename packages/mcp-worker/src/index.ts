@@ -1,3 +1,5 @@
+import { marketPage } from "./market-page.js";
+import { logRouterSnapshot, marketTick } from "./market-scan.js";
 import {
   CAPABILITY_TAXONOMY,
   buildRegistry,
@@ -58,6 +60,7 @@ const DEFAULT_BASE_URL = "https://llm.siraya.ai/v1";
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/market") return marketPage(request, env, () => fetchBaseRegistry(env));
     if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     if (url.pathname === "/sales" || url.pathname.startsWith("/sales/") || url.pathname.startsWith("/quote/")) {
       try {
@@ -119,6 +122,13 @@ export default {
   },
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === "*/4 * * * *") {
+      ctx.waitUntil(marketTick(env,event.scheduledTime));
+      if(new Date(event.scheduledTime).getUTCMinutes()===0) {
+        ctx.waitUntil(logRouterSnapshot(env.SIRAYA_METADATA,event.scheduledTime,()=>fetchBaseRegistry(env)));
+      }
+      return;
+    }
     if (event.cron === "0 1 * * MON") {
       ctx.waitUntil(getListRegistry(env).then(({ registry }) => updateListBenchmarks(env.SIRAYA_METADATA, registry)));
     } else {
