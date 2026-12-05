@@ -1,7 +1,7 @@
 import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
-import { identity, type Offer } from "./market-reader.js";
+import { identity, knownOutput, type Offer } from "./market-reader.js";
 import { sourcesFor, discover } from "./market-discovery.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
@@ -27,6 +27,12 @@ const originalVendors:Record<string,string>={anthropic:"anthropic",google:"googl
 function modelFamily(key:string,fallback:string){
   const id=key.split("/").at(-1)!.toLowerCase();
   const families:[RegExp,string][]=[
+    [/^(?:dola-)?seedream/,"Seedream"],[/^(?:dola-)?seededit/,"SeedEdit"],
+    [/^cogvideox/,"CogVideoX"],[/^cogview/,"CogView"],[/^cosyvoice/,"CosyVoice"],[/^paraformer/,"Paraformer"],
+    [/^music-\d/,"MiniMax Music"],[/^image-\d/,"MiniMax Image"],[/^video-\d/,"MiniMax Video"],
+    [/^chatgpt-image/,"GPT Image"],[/^chatgpt-4o/,"GPT"],[/^codex-/,"Codex"],[/^computer-use-/,"Computer Use"],
+    [/^whisper-/,"Whisper"],[/^tts-/,"OpenAI TTS"],[/moderation/,"OpenAI Moderation"],
+    [/^(?:babbage|davinci)-/,"GPT (legacy)"],
     [/^claude-/,"Claude"],[/^(gemini|gemma|imagen|veo|lyria)(?:-|\d)/,""],[/^gpt-/,"GPT"],
     [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
     [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
@@ -34,6 +40,7 @@ function modelFamily(key:string,fallback:string){
     [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
     [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
   ];
+  if(/^text-embedding/.test(id))return key.startsWith("alibaba/")?"Alibaba Text Embeddings":"OpenAI Text Embeddings";
   const known=families.find(([pattern])=>pattern.test(id));
   if(known)return known[1]||id.split("-")[0].replace(/^./,c=>c.toUpperCase());
   const label=fallback.trim().toLowerCase().replace(/^(?:openai |anthropic |google |alibaba )/,"");
@@ -225,7 +232,7 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       }
     }
     const cost=estimate(s.id,o,input,output);
-    return [esc(s.name),esc(o.id),esc([...o.inputs].join(", ")+" → "+o.outputs.join(", ")),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>API ID: '+esc(o.apiId):''),esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
       '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown")];
@@ -331,7 +338,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(originalVendors[b.source]===vendor)-Number(originalVendors[a.source]===vendor)||a.listed!.localeCompare(b.listed!))[0];
       const lifecycle=(field:"deprecated"|"eol")=>[...new Set(g.dates.filter(r=>r[field]).map(r=>r[field]+" ("+(names.get(r.source)??r.source)+")"))].join(", ")||"Unknown";
       return [link(parameter("model",key),key),...[
-        family,[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
+        family,knownOutput(key)??[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
         platform.map(s=>names.get(s)??s).join(", "),verified?"Origin confirmed":"Needs verification",
         state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
         lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision),lifecycleStatus(key,g.dates)
