@@ -424,8 +424,10 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     }else if(action==="move-to-original"){
       const source=(await sourcesFor(db)).find(item=>item.id===data.get("source"));
       if(!source?.removable||!source.aggregator)return new Response("Source cannot be moved",{status:400});
-      await db.prepare("UPDATE market_source_requests SET definition=json_remove(definition,'$.aggregator') WHERE json_extract(definition,'$.id')=?")
-        .bind(source.id).run();
+      const newId=source.id.replace(/^aggregator-domain-/,"vendor-domain-");
+      if(newId===source.id)return new Response("Source cannot be moved",{status:400});
+      await db.prepare("INSERT OR IGNORE INTO market_source_renames(old_source,new_source,moved_at) VALUES(?,?,?)")
+        .bind(source.id,newId,at).run();
     }else if(action==="disable"||action==="enable"||action==="delete"){
       const source=(await sourcesFor(db)).find(item=>item.id===data.get("source"));
       if(!source || action==="delete"&&!source.removable)return new Response("Unknown or non-removable source",{status:400});
@@ -474,7 +476,19 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const tab=params.get("tab");
   if(tab==="additions" || tab==="hourly")return updatesPage(env,params,"additions");
   if(tab==="changes")return updatesPage(env,params,"changes");
-  if(params.has("model"))return details(env,params.get("model")!,params,write);
+  if(params.has("model")){
+    const key=params.get("model")!;
+    const separator=key.indexOf("/");
+    if(separator>0&&key.startsWith("aggregator-domain-")){
+      const moved=await db.prepare("SELECT new_source FROM market_source_renames WHERE old_source=?")
+        .bind(key.slice(0,separator)).first<{new_source:string}>();
+      if(moved){
+        params.set("model",moved.new_source+key.slice(separator));
+        return Response.redirect(url.href,302);
+      }
+    }
+    return details(env,key,params,write);
+  }
   const live=await registry().catch(()=>null);
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");

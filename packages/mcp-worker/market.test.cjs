@@ -10,7 +10,7 @@ const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
-  for(const migration of ['0009_market.sql','0013_market_source_controls.sql']){
+  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0015_market_source_renames.sql']){
     sqlite.exec(readFileSync(__dirname+'/migrations/'+migration,'utf8'));
   }
   return {prepare(sql){
@@ -204,6 +204,26 @@ test('self-service aggregator discovery stores rates and maps only supported ori
     const report=await (await marketPage(new Request('https://example.org/market?tab=all&source=aggregators',{headers}),env,registry)).text();
     assert.match(report,/Origin confirmed/);
     assert.match(report,/Needs verification/);
+    const oldKey=source+'/unverified-1';
+    const newSource='vendor-domain-sample.ai';
+    const newKey=newSource+'/unverified-1';
+    db.prepare('INSERT INTO market_reviews VALUES(?,?,?,?,?)').bind(oldKey,'待評估','Keep review','test',at).run();
+    const moved=await marketPage(new Request(routes,{
+      method:'POST',headers,body:new URLSearchParams({action:'move-to-original',source})
+    }),env,registry);
+    assert.equal(moved.status,303);
+    assert.equal(db.prepare('SELECT count(*) n FROM market_offers WHERE source=?').bind(source).first().n,0);
+    const renamed=db.prepare('SELECT payload FROM market_offers WHERE source=? AND model_key=?').bind(newSource,newKey).first();
+    assert.equal(JSON.parse(renamed.payload).key,newKey);
+    assert.equal(db.prepare('SELECT note FROM market_reviews WHERE model_key=?').bind(newKey).first().note,'Keep review');
+    assert.ok(db.prepare('SELECT 1 FROM market_revisions WHERE source=?').bind(newSource).first());
+    assert.ok(db.prepare('SELECT 1 FROM market_runs WHERE source=?').bind(newSource).first());
+    assert.ok(db.prepare('SELECT 1 FROM market_documents WHERE source=?').bind(newSource).first());
+    assert.doesNotMatch(await get(),/aggregator-domain-sample\.ai/);
+    const oldLink=new Request('https://example.org/market?model='+encodeURIComponent(oldKey),{headers});
+    const redirect=await marketPage(oldLink,env,registry);
+    assert.equal(redirect.status,302);
+    assert.equal(new URL(redirect.headers.get('location')).searchParams.get('model'),newKey);
   }finally{
     global.fetch=fetchBefore;
   }
