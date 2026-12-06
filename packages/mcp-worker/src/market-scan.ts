@@ -29,7 +29,7 @@ async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string,
 export async function auditSource(env:MarketEnv,source:MarketSource,at:string) {
   const db=env.SIRAYA_METADATA;
   try {
-    await documentSnapshot(env,source,"api",at,await getPage(source.docs));
+    await documentSnapshot(env,source,"api",at,await (source.read??getPage)(source.docs));
     await db.prepare("INSERT OR REPLACE INTO market_runs(source,kind,at,status) VALUES(?,'api',?,'ok')").bind(source.id,at).run();
   } catch(error) {
     await db.prepare("INSERT OR REPLACE INTO market_runs(source,kind,at,status,detail) VALUES(?,'api',?,'failed',?)")
@@ -67,7 +67,7 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
   // Structured aggregator prices are already versioned with the offers.
   if (source.id==="openrouter" || source.id==="infron") return;
   try {
-    const prices = page && source.page===source.pricing ? page : await getPage(source.pricing);
+    const prices = page && source.page===source.pricing ? page : await (source.read??getPage)(source.pricing);
     await documentSnapshot(env,source,"pricing",at,prices);
     if(source.id==="kling")await documentSnapshot(env,source,"pricing-image",at,await getPage("https://kling.ai/document-api/pricing/base/image.md"));
     await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status) VALUES(?,?,'pricing','ok')")

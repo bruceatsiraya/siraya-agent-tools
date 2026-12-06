@@ -413,7 +413,15 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const name=String(data.get("name")??"").trim();
       if(!name||name.length>240)return new Response("Invalid source",{status:400});
       await db.prepare("INSERT OR IGNORE INTO market_source_requests(name,actor,requested) VALUES(?,?,?)").bind(name,user.username,at).run();
-      await discover(db,name);
+      const source=await discover(db,name);
+      if(source){
+        await scanSource(env,source,at);
+        await auditSource(env,source,at);
+        const runs=(await db.prepare("SELECT kind,status,count,detail FROM market_runs WHERE source=? AND at=? ORDER BY kind").bind(source.id,at).all<Run>()).results;
+        const summary=runs.map(run=>run.kind+" "+run.status+(run.kind==="catalog"&&run.status==="ok"?" ("+run.count+" records)":"")+(run.detail?" "+run.detail:"")).join(" · ");
+        await db.prepare("UPDATE market_source_requests SET requested=?,detail=? WHERE name=?")
+          .bind(at,"Enabled as "+source.name+" ["+source.id+"] · "+summary,name).run();
+      }
     }else return new Response("Unknown action",{status:400});
     return Response.redirect(url.origin+next,303);
   }

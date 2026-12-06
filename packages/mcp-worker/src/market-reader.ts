@@ -325,7 +325,7 @@ export async function collect(source: MarketSource) {
     }
   }
   else {
-    page = await getPage(source.page);
+    page = await (source.read??getPage)(source.page);
     offers = readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
