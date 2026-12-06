@@ -1,3 +1,5 @@
+export const marketClassificationModel = "deepseek-v4.1-flash";
+
 // Register new Worker inference features here and send their requests through callAi.
 export const aiFeatures = {
   chat: { label: "MCP chat completions", kind: "chat" },

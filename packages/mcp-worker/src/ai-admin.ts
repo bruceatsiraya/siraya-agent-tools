@@ -1,5 +1,5 @@
 import type { SirayaRegistry, SirayaModelCapability } from "@siraya/agent";
-import { aiFeatures, aiModelSettings, isAiFeature, type AiFeature } from "./ai-usage.js";
+import { aiFeatures, aiModelSettings, isAiFeature, type AiFeature , marketClassificationModel} from "./ai-usage.js";
 import { probeModelIds } from "./market-account-access.js";
 import { saveResearchModel } from "./metadata.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
@@ -77,7 +77,7 @@ export async function aiAdminPage(request: Request, env: AiAdminEnv, url: URL,
   const settingsRows = features.map(feature => {
     const selected = feature === "research" ? research?.analysis_model : settings.get(feature);
     const available = options(feature, env, registry);
-    const defaultLabel = feature === "research" || feature === "discovery" || feature === "classification" ? "Deployment default (" + defaultModel + ")" :
+    const defaultLabel = feature === "research" || feature === "discovery" || feature === "classification" ? "Deployment default (" + (feature === "classification" ? marketClassificationModel : defaultModel) + ")" :
       aiFeatures[feature].kind === "probe" ? "All configured probe models" : "Use the caller’s requested model";
     return `<form class="ai-setting" method="post" action="/admin/ai"><input type="hidden" name="feature" value="${feature}">
       <label for="model-${feature}">${escape(aiFeatures[feature].label)}</label>
