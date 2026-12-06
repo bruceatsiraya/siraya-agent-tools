@@ -13,10 +13,10 @@ const parameter=(k:string,v:string)=>"/market?"+new URLSearchParams({[k]:v});
 const response=(body:string)=>new Response(body,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"private, no-store"}});
 function layout(body:string) {
   return response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Model market · SIRAYA</title><style>'+siteStyles+
-    '*{box-sizing:border-box}.market nav,.market form{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}.market a{color:#12675e}.market table{border-collapse:collapse;width:100%;background:white}.market td,.market th{padding:10px;border-bottom:1px solid #dae1e9;text-align:left;vertical-align:top}.market section{overflow:auto}.market pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.market input,.market select,.market button{padding:7px;border:1px solid #bac8d4}.market details{margin:8px 0}.market .muted{color:#54677d}.market code{overflow-wrap:anywhere}</style><body class="site-app">'+siteSidebar("/market")+
+    '*{box-sizing:border-box}.market nav,.market form{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:12px 0}.market a{color:var(--teal)}.market table{border-collapse:collapse;width:100%;background:var(--panel)}.market td,.market th{padding:10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.market section{overflow:auto}.market pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}.market input,.market select,.market button{padding:7px;border:1px solid var(--field-line)}.market details{margin:8px 0}.market .muted{color:var(--muted)}.market code{overflow-wrap:anywhere}</style><body class="site-app">'+siteSidebar("/market")+
     '<main id="site-main" class="market"><h1>Model market</h1><nav>'+link("/market","Unlisted candidates")+link("/market?tab=all","All models")+link("/market?tab=hourly","Hourly updates")+link("/market?tab=sources","Sources and scan history")+'</nav>'+body+'</main></body></html>');
 }
-const table=(cols:string[],rows:string[][])=>'<section><table><thead><tr>'+cols.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></section>';
+const table=(cols:string[],rows:string[][])=>'<div class="table-scroll table-region" role="region" aria-label="Model market results" tabindex="0"><table><thead><tr>'+cols.map(x=>'<th scope="col">'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
 type Run={source:string;kind:string;at:string;status:string;count:number;detail:string};
 type Doc={source:string;kind:string;at:string;url:string;digest:string};
 type Review={decision:string;note:string;actor:string;updated:string};
@@ -53,24 +53,25 @@ function report(rows:string[][],showAggregators:boolean) {
   const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
   const headers=columns.map(i=>reportHeaders[i]);
   return `<style>
-    body.site-app main.market{max-width:none;padding:18px clamp(12px,1.3vw,24px) 48px;font-size:13px;line-height:1.4}
+    body.site-app main.market{max-width:none;padding:18px clamp(12px,1.3vw,24px) 48px;font-size: var(--fs-13);line-height:1.4}
     .market h1,.market h2{margin:0 0 8px}.market p{margin:8px 0}
-    .market .report-table table{table-layout:fixed;min-width:860px;font-size:12px}
+    .market .report-table .table-scroll{max-height:72vh}
+    .market .report-table table{table-layout:fixed;min-width:860px;font-size: var(--fs-12)}
     .market .report-table th,.market .report-table td{padding:6px;overflow-wrap:anywhere}
     .report-table thead th:first-child{width:15%}
     .market .report-toolbar,.market .report-filters{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:8px 0}
     .market .report-filter{position:relative;margin:0}
-    .report-filter summary{cursor:pointer;background:white;border:1px solid #bac8d4;border-radius:6px;padding:4px 7px}
-    .report-filter[open] summary,.report-filter[data-active] summary{border-color:#116d63;color:#116d63}
-    .report-filter-panel{position:fixed;z-index:50;width:min(280px,80vw);padding:8px;background:white;border:1px solid #bac8d4;border-radius:8px;box-shadow:0 6px 20px #182b4529}
-    body.site-app .report-filter-panel input[type=search],body.site-app .market .report-toolbar button,body.site-app .report-filter-panel button{font-size:12px;padding:4px 6px}
+    .report-filter summary{cursor:pointer;background:var(--panel);border:1px solid var(--field-line);border-radius: var(--radius-sm);padding:4px 7px}
+    .report-filter[open] summary,.report-filter[data-active] summary{border-color:var(--teal);color:var(--teal)}
+    .report-filter-panel{position:fixed;z-index:50;width:min(280px,80vw);padding:8px;background:var(--panel);border:1px solid var(--field-line);border-radius: var(--radius-md);box-shadow:0 6px 20px var(--shadow-color)}
+    body.site-app .report-filter-panel input[type=search],body.site-app .market .report-toolbar button,body.site-app .report-filter-panel button{font-size: var(--fs-12);padding:4px 6px}
     .report-filter-panel input[type=search]{width:100%;margin-bottom:6px}
     .report-options{max-height:220px;overflow:auto;margin-top:5px}
     .report-options label{display:flex;align-items:flex-start;gap:6px;padding:3px;overflow-wrap:anywhere}
   </style><div class="report-toolbar"><input id="market-search" type="search" aria-label="Search all columns" placeholder="Search all columns"><label><input type="checkbox" id="group-family"> Group by family</label><button id="clear-filters" type="button">Clear filters</button><span id="row-count" aria-live="polite"></span></div>`+
-    table(headers,rows.map(row=>columns.map(i=>row[i]))).replace('<section>','<section class="report-table">').replace(/<thead>.*?<\/thead>/,
+    '<section class="report-table">'+table(headers,rows.map(row=>columns.map(i=>row[i]))).replace(/<thead>.*?<\/thead>/,
       '<thead><tr>'+headers.map(h=>'<th><details class="report-filter"><summary>'+esc(h)+'</summary><div class="report-filter-panel"><input type="search" aria-label="Search '+esc(h)+'" placeholder="Search values"><div><button type="button" data-action="all">Select all</button> <button type="button" data-action="invert">Invert</button> <button type="button" data-action="clear">Clear</button></div><div class="report-options"></div></div></details></th>').join("")+'</tr></thead>')+
-    `<script>
+    `</section><script>
     const grid=document.querySelector('.report-table table'), body=grid.tBodies[0];
     const rows=Array.from(body.rows);
     const values=rows.map(row=>Array.from(row.cells,(cell,i)=>{

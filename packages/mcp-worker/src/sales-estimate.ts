@@ -1,24 +1,24 @@
 export const estimatePanel = `<section id="estimate"><h2>Price calculator</h2>
 <style>
 #estimate .ec-layout{display:grid;grid-template-columns:minmax(260px,2fr) minmax(0,3fr);gap:24px;align-items:start}
-#estimate .ec-box{background:#f7f9fc;border:1px solid #d6e0ed;border-radius:10px;padding:16px;min-width:0}
+#estimate .ec-box{background:var(--surface);border:1px solid var(--line);border-radius: var(--radius-md);padding:16px;min-width:0}
 #estimate .ec-scope{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin:12px 0 18px}
 #estimate label{display:grid;gap:4px}#estimate summary{cursor:pointer;font-weight:650;margin-bottom:12px}
-#estimate-editor>div{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) auto;align-items:end;gap:8px;padding:10px 0;border-top:1px solid #dce4ef}
+#estimate-editor>div{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) auto;align-items:end;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
 #estimate-editor input,#estimate-amount{width:100%;box-sizing:border-box;min-width:0}
-#estimate-editor label{font-size:13px}#estimate #estimate-slider{display:block;width:100%;max-width:none;box-sizing:border-box;margin:18px 0}
-#estimate-chart{display:block;width:100%;height:auto}#estimate [hidden]{display:none}
-#estimate-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px}#estimate-results div{background:white;border:1px solid #d6e0ed;border-radius:8px;padding:10px;overflow-wrap:anywhere}#estimate-results strong{display:block;color:#116d63;font-size:1.2rem}
-#reverse-rows .reverse-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;align-items:end;gap:8px;padding:10px 0;border-top:1px solid #dce4ef}#reverse-rows input{min-width:0}#reverse-rows input[readonly]{background:#edf2f6}
+#estimate-editor label{font-size: var(--fs-13)}#estimate #estimate-slider{display:block;width:100%;max-width:none;box-sizing:border-box;margin:18px 0}
+#estimate-chart{display:block;width:100%;height:auto;color:var(--muted);border-color:var(--line);background:var(--panel)}#estimate [hidden]{display:none}
+#estimate-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px}#estimate-results div{background:var(--panel);border:1px solid var(--line);border-radius: var(--radius-md);padding:10px;overflow-wrap:anywhere}#estimate-results strong{display:block;color:var(--teal);font-size:1.2rem}
+#reverse-rows .reverse-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto;align-items:end;gap:8px;padding:10px 0;border-top:1px solid var(--line)}#reverse-rows input{min-width:0}#reverse-rows input[readonly]{background:var(--raised)}
 @media(max-width:800px){#estimate .ec-layout{grid-template-columns:1fr}}
-#estimate .ec-figure{margin:16px 0 0;background:white;border:1px solid #d6e0ed;border-radius:10px;padding:12px;min-width:0}
-#estimate-legend{display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap;color:#42566c;font-size:13px}
+#estimate .ec-figure{margin:16px 0 0;background:var(--panel);border:1px solid var(--line);border-radius: var(--radius-md);padding:12px;min-width:0}
+#estimate-legend{display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap;color:var(--soft);font-size: var(--fs-13)}
 #estimate-legend span{display:inline-flex;align-items:center;gap:6px}
-#estimate-legend span:before{content:"";width:20px;border-top:3px solid #357bc0}
-#estimate-legend span:nth-child(2):before{border-color:#116d63;border-top-style:dashed}
+#estimate-legend span:before{content:"";width:20px;border-top:3px solid var(--blue)}
+#estimate-legend span:nth-child(2):before{border-color:var(--teal);border-top-style:dashed}
 #estimate-legend strong{margin-inline-start:auto;font-variant-numeric:tabular-nums}
 #estimate-results strong{font-variant-numeric:tabular-nums}
-#estimate-results div:first-child strong{color:#357bc0}
+#estimate-results div:first-child strong{color:var(--blue)}
 </style><div class="ec-scope"><label><span data-ec="scope"></span><select id="estimate-scope"><option value="family">Model family</option><option value="model">Single model</option><option value="all">Total spend</option></select></label>
 <label id="estimate-target-wrap"><span data-ec="target"></span><select id="estimate-target"></select></label></div><div class="ec-layout">
 <details open class="ec-box"><summary data-ec="tiers"></summary><select hidden id="estimate-mode"><option value="tiers"></option><option value="reverse"></option><option value="linear"></option></select>
@@ -244,6 +244,9 @@ function renderEstimate(){
     b.textContent=mode.options[i].textContent;b.setAttribute('aria-pressed',String(b.value===mode.value));b.classList.toggle('primary',b.value===mode.value);
   }
   const canvas=$('#estimate-chart'),ctx=canvas.getContext('2d');
+  const chartStyle=getComputedStyle(canvas);
+  const marginalColor=getComputedStyle($('#estimate-legend span'),'::before').borderTopColor;
+  const blendedColor=getComputedStyle($('#estimate-legend span:nth-child(2)'),'::before').borderTopColor;
   canvas.setAttribute('aria-label',estimateTarget.value+' · '+legend);
   const width=Math.max(240,Math.round(canvas.getBoundingClientRect().width)),height=228;
   const density=window.devicePixelRatio||1;
@@ -255,15 +258,15 @@ function renderEstimate(){
   if(ordered){
     const stops=ends.slice(0,-1).map(v=>100*v/max);
     slider.style.appearance='none';slider.style.height='10px';slider.style.borderRadius='6px';
-    slider.style.background='linear-gradient(to right,'+[0,...stops].map((start,i)=>(i%2?'#82c6b9':'#a6c8eb')+' '+start+'% '+(stops[i]??100)+'%').join(',')+')';
+    slider.style.background='linear-gradient(to right,'+[0,...stops].map((start,i)=>(i%2?'var(--teal)':'var(--blue)')+' '+start+'% '+(stops[i]??100)+'%').join(',')+')';
     ends.slice(0,-1).forEach((v,i)=>{const b=document.createElement('button');b.type='button';b.textContent=(linear?'Target':('Tier '+(i+1))+' ≤')+' $'+v.toLocaleString();b.onclick=()=>{amount.value=String(v);renderEstimate()};marks.append(b)});
   }
   if(!valid)return;
   const rates=plan.map(t=>t.factor),schedule=plan;
   const x=v=>48+(width-66)*v/max,y=v=>190-v*166;
-  ctx.font='12px system-ui';ctx.fillStyle='#52647b';ctx.textAlign='right';
+  ctx.font='12px system-ui';ctx.fillStyle=chartStyle.color;ctx.textAlign='right';
   for(const f of [0,.25,.5,.75,1]){
-    ctx.fillText(rate(f),40,y(f)+4);ctx.strokeStyle='#dce4ed';
+    ctx.fillText(rate(f),40,y(f)+4);ctx.strokeStyle=chartStyle.borderTopColor;
     ctx.beginPath();ctx.moveTo(x(0),y(f));ctx.lineTo(x(max),y(f));ctx.stroke();
   }
   const axis=v=>'$'+v.toLocaleString('en-US');
@@ -278,19 +281,19 @@ function renderEstimate(){
     ctx.fillText(axis(end),pos,215);labelEdge=pos+half+8;
     ctx.beginPath();ctx.moveTo(pos,y(1));ctx.lineTo(pos,y(0));ctx.stroke();
   }
-  ctx.strokeStyle='#9baec0';ctx.beginPath();ctx.moveTo(x(spend),y(1));ctx.lineTo(x(spend),y(0));ctx.stroke();ctx.setLineDash([]);
-  ctx.lineWidth=3;ctx.strokeStyle='#357bc0';ctx.beginPath();ctx.moveTo(x(0),y(linear?1:rates[0]));
+  ctx.strokeStyle=chartStyle.color;ctx.beginPath();ctx.moveTo(x(spend),y(1));ctx.lineTo(x(spend),y(0));ctx.stroke();ctx.setLineDash([]);
+  ctx.lineWidth=3;ctx.strokeStyle=marginalColor;ctx.beginPath();ctx.moveTo(x(0),y(linear?1:rates[0]));
   if(linear){ctx.lineTo(x(goal),y(2*avg-1));ctx.lineTo(x(goal),y(avg));ctx.lineTo(x(max),y(avg))}else schedule.forEach(({end,factor},i)=>{ctx.lineTo(x(Math.min(end,max)),y(factor));if(i<schedule.length-1)ctx.lineTo(x(end),y(rates[i+1]))});
   ctx.stroke();
   const blend=v=>v?payment(v)/v:(linear?1:rates[0]);
-  ctx.strokeStyle='#116d63';ctx.setLineDash([7,4]);ctx.beginPath();ctx.moveTo(x(0),y(blend(0)));
+  ctx.strokeStyle=blendedColor;ctx.setLineDash([7,4]);ctx.beginPath();ctx.moveTo(x(0),y(blend(0)));
   for(const [i,end] of [...ends.slice(0,-1),max].entries()){
     const start=i?ends[i-1]:0;
     for(let j=1;j<=50;j++){const v=start+(end-start)*j/50;ctx.lineTo(x(v),y(blend(v)))}
   }
   ctx.stroke();
-  for(const [f,color] of [[linear?marginal(spend):rates[tier],'#357bc0'],[blend(spend),'#116d63']]){
-    ctx.setLineDash([]);ctx.fillStyle=color;ctx.beginPath();ctx.arc(x(spend),y(f),color==='#357bc0'?6:3,0,Math.PI*2);ctx.fill();ctx.lineWidth=1.5;ctx.strokeStyle='white';ctx.stroke();
+  for(const [f,color,radius] of [[linear?marginal(spend):rates[tier],marginalColor,6],[blend(spend),blendedColor,3]]){
+    ctx.setLineDash([]);ctx.fillStyle=color;ctx.beginPath();ctx.arc(x(spend),y(f),radius,0,Math.PI*2);ctx.fill();ctx.lineWidth=1.5;ctx.strokeStyle=chartStyle.backgroundColor;ctx.stroke();
   }
 }
 mode.onchange=editEstimate;limit.oninput=editEstimate;average.oninput=editEstimate;
@@ -298,6 +301,7 @@ $('#estimate-methods').onclick=e=>{if(e.target.tagName==='BUTTON'){mode.value=e.
 $('#customer').addEventListener('input',restoreEstimateView);
 $('#customer').addEventListener('estimate-customer',restoreEstimateView);
 amount.oninput=renderEstimate;
+window.addEventListener('siraya-theme-change',renderEstimate);
 slider.onpointerdown=()=>estimateDragging=true;
 window.addEventListener('pointerup',()=>estimateDragging=false);
 slider.onpointercancel=()=>estimateDragging=false;
