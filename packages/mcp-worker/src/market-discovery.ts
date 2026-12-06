@@ -1,3 +1,4 @@
+import {readPage} from "./market-reader.js";
 import {marketSources,type MarketSource} from "./market-sources.js";
 
 type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string};
@@ -23,19 +24,34 @@ function officialOrigin(p:Provider) {
     if(a.origin===b.origin && a.protocol==="https:" && !a.port && /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(a.hostname))return a.origin;
   }catch{}
 }
-function siteLinks(html:string,base:string) {
-  const domain=new URL(base).hostname.replace(/^www\./,"");
+function onDomain(url:URL,domain:string) {
+  return url.protocol==="https:" && !url.port && !url.username && !url.password &&
+    (url.hostname===domain || url.hostname.endsWith("."+domain));
+}
+function siteLinks(html:string,base:string,domain:string) {
   return [...new Set([...html.matchAll(/href=["']([^"'<> ]+)["']/gi)].flatMap(m=>{
     try{const url=new URL(m[1].replace(/&amp;/g,"&"),base);url.hash="";
-      if(url.protocol==="https:" && !url.port && !url.username && !url.password && (url.hostname===domain || url.hostname.endsWith("."+domain)))return [url.href];
+      if(onDomain(url,domain))return [url.href];
     }catch{}
     return [];
   }))];
 }
-async function read(url:string) {
-  const res=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(12000)});
-  if(!res.ok)throw Error("Discovery HTTP "+res.status);
-  return res.text();
+async function read(address:string,domain:string) {
+  let url=new URL(address);
+  const signal=AbortSignal.timeout(12000);
+  for(let redirects=0;redirects<=4;redirects++){
+    if(!onDomain(url,domain))throw Error("Discovery redirect left the verified domain");
+    const res=await fetch(url,{redirect:"manual",signal});
+    const location=res.headers.get("location");
+    if([301,302,303,307,308].includes(res.status) && location){
+      await res.body?.cancel();
+      url=new URL(location,url);
+      continue;
+    }
+    if(!res.ok)throw Error("Discovery HTTP "+res.status);
+    return {url:url.href,body:await res.text()};
+  }
+  throw Error("Too many discovery redirects");
 }
 export async function discover(db:D1Database,name:string) {
   try{
@@ -45,20 +61,45 @@ export async function discover(db:D1Database,name:string) {
       return;
     }
     const providers=await directory();
-    const p=providers.find(p=>[p.name.toLowerCase(),p.slug,officialOrigin(p),officialOrigin(p)+"/"].includes(input));
+    const p=providers.find(provider=>{
+      if([provider.name.toLowerCase(),provider.slug].includes(input))return true;
+      const official=officialOrigin(provider);
+      if(!official)return false;
+      try{
+        const supplied=new URL(input.includes("://")?input:"https://"+input);
+        return onDomain(supplied,new URL(official).hostname.replace(/^www\./,""));
+      }catch{return false;}
+    });
     const origin=p && officialOrigin(p);
     if(!origin || !p)throw Error("Official domain needs verification");
-    const home=await read(origin);
-    const links=siteLinks(home,origin);
-    const docs=links.find(u=>/\/\/docs\.|\/docs\/?$|\/developers\/?$/.test(u))??origin;
-    if(docs!==origin)links.push(...siteLinks(await read(docs),docs));
-    const page=links.find(u=>/\/(?:models|model-library|model-catalog)\/?$/.test(u));
-    const pricing=links.find(u=>/\/pricing\/?$/.test(u));
-    if(!page || !pricing)throw Error("Official website found at "+origin+"; catalogue or pricing page needs verification");
-    if(!siteLinks(await read(page),page).some(u=>modelLinks.test(new URL(u).pathname)))throw Error("Catalogue requires a dedicated parser");
-    const api=links.find(u=>/\/v\d+\/models\/?$/.test(u));
-    const definition={id:"vendor-"+p.slug,name:p.name,page,pricing,docs,api};
-    await db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=?").bind(JSON.stringify(definition),"Enabled",name).run();
+    const domain=new URL(origin).hostname.replace(/^www\./,"");
+    const home=await read(origin,domain);
+    const links=siteLinks(home.body,home.url,domain);
+    const docsLinks=links.filter(address=>{
+      const url=new URL(address);
+      return /^docs\./.test(url.hostname)||/\/(?:docs|developers|documentation)\/?$/.test(url.pathname);
+    }).slice(0,4);
+    const docs=await Promise.allSettled(docsLinks.map(address=>read(address,domain)));
+    for(const result of docs){
+      if(result.status==="fulfilled")links.push(...siteLinks(result.value.body,result.value.url,domain));
+    }
+    const candidates=[...new Set(links)].filter(address=>
+      /\/(?:models|model-library|model-catalog|model-catalogue)\/?$/.test(new URL(address).pathname)
+    ).slice(0,6);
+    const pricing=links.find(address=>/\/pricing\/?$/.test(new URL(address).pathname));
+    if(!candidates.length || !pricing)throw Error("Official website found at "+origin+"; catalogue or pricing page needs verification");
+    const pricingPage=await read(pricing,domain);
+    const pages=await Promise.allSettled(candidates.map(address=>read(address,domain)));
+    const identity={id:"vendor-"+p.slug,name:p.name};
+    for(const result of pages){
+      if(result.status==="rejected")continue;
+      const page=result.value;
+      const definition={...identity,page:page.url,pricing:pricingPage.url,docs:docsLinks[0]??home.url};
+      if(!readPage({...definition,links:modelLinks},page.body,page.url).length)continue;
+      await db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=?").bind(JSON.stringify(definition),"Enabled",name).run();
+      return;
+    }
+    throw Error("No supported model links found on the official catalogue pages");
   }catch(error){
     await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind(error instanceof Error?error.message:"Discovery failed",name).run();
   }
