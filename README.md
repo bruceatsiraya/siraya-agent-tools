@@ -31,3 +31,4 @@ Read:
 - [Cloudflare deployment](./docs/cloudflare-deploy.md)
 - [Registry design](./docs/registry.md)
 - [Metadata administration](./docs/model-metadata.md)
+- [Model Router UI style guide](./docs/ui-style-guide.md)
