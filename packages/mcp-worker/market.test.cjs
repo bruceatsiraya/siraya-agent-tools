@@ -10,7 +10,7 @@ const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
-  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0014_ai_usage.sql','0015_market_source_renames.sql']){
+  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0014_ai_usage.sql','0015_market_source_renames.sql','0016_market_classification_backfill.sql']){
     sqlite.exec(readFileSync(__dirname+'/migrations/'+migration,'utf8'));
   }
   return {prepare(sql){
@@ -258,6 +258,20 @@ test('market classification validates official excerpts before persisting model 
     assert.deepEqual(input[0].classification,{url,quote:'Nova-2: generates video from text'});
     assert.deepEqual(input[0].outputs,['video']);
     assert.equal(input[1].classification,undefined);
+
+    const {queueMarketClassification,runMarketClassificationBatch}=load('packages/mcp-worker/src/market-classification-backfill.ts');
+    db.prepare('INSERT INTO market_source_requests VALUES(?,?,?,?,?)').bind('Sample','test','2026-01-01',JSON.stringify(source),'Enabled').run();
+    await persistCatalog(db,source.id,'2026-01-01T00:00:00.000Z',input.map(item=>({...item,classification:undefined,family:'other'})));
+    const classify=global.fetch;
+    global.fetch=async address=>String(address)===url
+      ?new Response('<p>Nova-2: generates video from text</p><p>Nova-3: Preview</p>'):classify();
+    await queueMarketClassification(env);
+    const progress=await runMarketClassificationBatch(env);
+    assert.deepEqual({...progress},{total:2,pending:0,classified:1});
+    const unresolved=db.prepare("SELECT result FROM market_classification_backfill WHERE model_id='nova-3'").first();
+    assert.match(unresolved.result,/family or output could not be verified/);
+    const stored=db.prepare("SELECT payload FROM market_offers WHERE id='nova-2'").first();
+    assert.equal(JSON.parse(stored.payload).family,'Nova');
   }finally{
     global.fetch=fetchBefore;
   }

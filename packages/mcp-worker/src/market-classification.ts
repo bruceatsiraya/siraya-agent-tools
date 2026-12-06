@@ -7,10 +7,12 @@ const modalities=new Set(["text","image","audio","video","3d","embedding","class
 const batchSize=12;
 const retrySeconds=24*60*60;
 const modelToken=(value:string)=>value.split(/[^a-z0-9_.\/:-]+/i).map(token=>token.replace(/[.:]+$/,""));
+const comparable=(id:string)=>id.toLowerCase().replace(/[_.-]/g,"-");
 const genericFamily=/^(?:other|unknown|unclassified|text|audio|image|video|3d|embedding|rerank)$/i;
 
 function modelExcerpt(text:string,id:string) {
-  const names=[id,id.split("/").at(-1)!];
+  const slug=id.split("/").at(-1)!;
+  const names=[id,slug,slug.replace(/(?<=\d)-(?=\d)/g,".")];
   const lower=text.toLowerCase();
   for(const name of names){
     const token=name.toLowerCase();
@@ -23,7 +25,7 @@ function modelExcerpt(text:string,id:string) {
   }
 }
 
-export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,offers:Offer[],page?:{url:string;body:string}) {
+export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,offers:Offer[],page?:{url:string;body:string},backfill=false) {
   const pending=offers.filter(offer=>modelFamily(offer.key,offer.family)==="Unclassified");
   if(!pending.length)return;
   const db=env.SIRAYA_METADATA;
@@ -42,23 +44,41 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
   const cached=await env.SIRAYA_REGISTRY.get(cacheKey);
   const now=Date.now();
   const attempts=new Map<string,number>(cached?JSON.parse(cached):[]);
-  const batch=unresolved.filter(offer=>(attempts.get(offer.id)??0)<=now-retrySeconds*1000).slice(0,batchSize);
+  const batch=unresolved.filter(offer=>backfill||(attempts.get(offer.id)??0)<=now-retrySeconds*1000).slice(0,batchSize);
   if(!batch.length)return;
 
   const addresses=[...new Set([source.page,source.docs,source.pricing])].filter(url=>url!==page?.url);
   const extra=await Promise.allSettled(addresses.map(source.read??getPage));
-  const documents=[...(page?[page]:[]),...extra.flatMap(result=>result.status==="fulfilled"?[result.value]:[])]
-    .map(document=>({url:document.url,text:visibleText(document.body).slice(0,300_000)}));
+  const loaded=[...(page?[page]:[]),...extra.flatMap(result=>result.status==="fulfilled"?[result.value]:[])];
+  if(backfill){
+    const hosts=new Set(loaded.map(document=>new URL(document.url).origin));
+    const links=[...new Set(loaded.flatMap(document=>Array.from(
+      document.body.matchAll(/href=["']([^"'<>]+)["']|\]\(([^)\s]+)\)/gi),match=>{
+        try{
+          const url=new URL(match[1]??match[2],document.url);
+          url.hash="";
+          return url.protocol==="https:"&&!url.username&&!url.password&&hosts.has(url.origin)?url.href:"";
+        }catch{return "";}
+      }
+    )))].filter(url=>url&&!loaded.some(document=>document.url===url)&&/docs|api-reference|pricing|model|video|audio|speech|music|3d/i.test(new URL(url).pathname));
+    const ranked=links.map(url=>({url,score:batch.filter(offer=>comparable(url).includes(comparable(offer.id.split("/").at(-1)!))).length}))
+      .sort((a,b)=>b.score-a.score).slice(0,8);
+    const linked=await Promise.allSettled(ranked.map(({url})=>source.read?source.read(url):readLinkedPage(url)));
+    loaded.push(...linked.flatMap(result=>result.status==="fulfilled"?[result.value]:[]));
+  }
+  const documents=loaded.map(document=>({url:document.url,text:visibleText(document.body).slice(0,300_000)}));
   const candidates=batch.map(offer=>({id:offer.id,evidence:documents.flatMap(document=>{
     const excerpt=modelExcerpt(document.text,offer.id);
     return excerpt?[{url:document.url,excerpt}]:[];
   })})).filter(candidate=>candidate.evidence.length);
+  const outcome=new Map(batch.map(offer=>[offer.id,candidates.some(candidate=>candidate.id===offer.id)
+    ?"Official excerpts found; family or output could not be verified":"No matching model identifier in the official pages checked"]));
   const rememberAttempt=async()=>{
     for(const offer of batch)attempts.set(offer.id,now);
     await env.SIRAYA_REGISTRY.put(cacheKey,JSON.stringify([...attempts].filter(([,checked])=>checked>now-retrySeconds*1000)),
       {expirationTtl:retrySeconds});
   };
-  if(!candidates.length){await rememberAttempt();return;}
+  if(!candidates.length){await rememberAttempt();return outcome;}
 
   const base=(env.SIRAYA_BASE_URL??"https://llm.siraya.ai/v1").replace(/\/$/,"");
   const model=await configuredAiModel(db,"classification")??marketClassificationModel;
@@ -74,10 +94,10 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
       {role:"user",content:JSON.stringify(candidates)}
     ]
   });
-  if(!response.ok)return;
+  if(!response.ok)throw Error("Classification API HTTP "+response.status);
   const payload=await response.json() as {choices?:{message?:{content?:string}}[]};
   const result=JSON.parse(payload.choices?.[0]?.message?.content??"{}") as {models?:unknown};
-  if(!Array.isArray(result.models))return;
+  if(!Array.isArray(result.models))throw Error("Classification API returned an unexpected result");
   const evidenceById=new Map(candidates.map(candidate=>[candidate.id,candidate.evidence]));
   const offersById=new Map(batch.map(offer=>[offer.id,offer]));
   for(const item of result.models.slice(0,batchSize)){
@@ -86,7 +106,7 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
     const offer=typeof id==="string"?offersById.get(id):undefined;
     if(!offer||typeof family!=="string"||!family.trim()||family.length>70||genericFamily.test(family.trim())||
       typeof quote!=="string"||quote.length<id.length+8||quote.length>450||
-      !modelToken(quote).some(token=>[id,id.split("/").at(-1)].some(name=>name?.toLowerCase()===token.toLowerCase()))||
+      !modelToken(quote).some(token=>[id,id.split("/").at(-1)].some(name=>name&&comparable(name)===comparable(token)))||
       !evidenceById.get(id)?.some(evidence=>evidence.url===url&&evidence.excerpt.includes(quote)))continue;
     const output=Array.isArray(outputs)?outputs.filter(value=>modalities.has(value)):[];
     if(!output.length)continue;
@@ -94,4 +114,11 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
     Object.assign(offer,{family:family.trim(),inputs:[...new Set(input)],outputs:[...new Set(output)],classification:{url,quote}});
   }
   await rememberAttempt();
+  return outcome;
+}
+
+async function readLinkedPage(url:string) {
+  const response=await fetch(url,{redirect:"manual",signal:AbortSignal.timeout(8000)});
+  if(!response.ok)throw Error("Official document HTTP "+response.status);
+  return {url,body:await response.text()};
 }

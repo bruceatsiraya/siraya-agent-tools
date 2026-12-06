@@ -3,6 +3,7 @@ import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { identity, knownOutput, modelFamily, type Offer } from "./market-reader.js";
 import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
+import { marketClassificationProgress, queueMarketClassification, runMarketClassificationBatch } from "./market-classification-backfill.js";
 import { isAggregatorSource } from "./market-sources.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
@@ -181,8 +182,18 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
         button.disabled=false;
       };
     </script>`:"";
+  const classification=write?'<button type="button" id="classify-pending">Classify pending models</button> '+
+    '<span id="classification-progress" role="status"></span>'+link("/market?tab=classification","Classification results")+
+    '<script>document.getElementById("classify-pending").onclick=async event=>{'+
+    'const button=event.currentTarget,status=document.getElementById("classification-progress"); button.disabled=true;'+
+    'const request=async action=>{const response=await fetch("/market",{method:"POST",body:new URLSearchParams({action})});'+
+    'if(!response.ok)throw Error("Classification request failed");return response.json();};'+
+    'try{status.textContent="Queuing classification"; let progress=await request("classify-start");'+
+    'while(progress.pending){status.textContent=progress.pending+" pending · "+progress.classified+" classified";'+
+    'progress=await request("classify-batch");} status.textContent="Classification pass complete · "+progress.classified+" classified";'+
+    '}catch{status.textContent="Automatic classification will continue on the schedule";}finally{button.disabled=false;}};</script>':"";
   const input=(label:string)=>'<label>'+label+' <input name="name" maxlength="240" required></label>';
-  return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+
+  return layout('<h2>Sources and scan history</h2>'+rescanAll+classification+'<h3>Original providers</h3>'+sourceTable(false)+
     (write?form("request",input("Provider name or official website"),"Discover source"):"")+
     '<h3>Aggregators</h3>'+sourceTable(true)+
     (write?form("request-aggregator",input("Aggregator name or official website"),"Discover aggregator"):"")+
@@ -390,7 +401,12 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     if(!write || user.method==="session" && request.headers.get("origin")!==url.origin)return new Response("Forbidden",{status:403});
     const data=await request.formData(), action=data.get("action"), at=new Date().toISOString();
     let next="/market?tab=sources";
-    if(action==="scan"){
+    if(action==="classify-start"){
+      await queueMarketClassification(env);
+      return Response.json(await marketClassificationProgress(db));
+    }else if(action==="classify-batch"){
+      return Response.json(await runMarketClassificationBatch(env));
+    }else if(action==="scan"){
       const s=(await sourcesFor(db)).find(x=>x.id===data.get("source"));
       if(!s)return new Response("Unknown source",{status:400});
       if(s.disabled)return new Response("Source is disabled",{status:409});
@@ -449,6 +465,15 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     }
     const body=await env.SIRAYA_REGISTRY.get("market:document:"+digest);
     return new Response(body??"Snapshot unavailable",{status:body?200:404,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
+  }
+  if(params.get("tab")==="classification"){
+    const progress=await marketClassificationProgress(db);
+    const rows=(await db.prepare("SELECT source,model_id,result FROM market_classification_backfill ORDER BY source,model_id").all<{source:string;model_id:string;result:string}>()).results;
+    const names=new Map((await sourcesFor(db)).map(source=>[source.id,source.name]));
+    return layout("<h2>Classification results</h2><p>"+progress.total+" submitted · "+progress.pending+" pending · "+
+      progress.classified+" classified</p>"+table(["Source","Model","Outcome"],rows.map(row=>[
+        esc(names.get(row.source)??row.source),esc(row.model_id),esc(row.result||"Pending")
+      ])));
   }
   if(params.get("tab")==="sources")return sourcesPage(env,write);
   const tab=params.get("tab");
