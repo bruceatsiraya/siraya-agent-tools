@@ -18,7 +18,7 @@ function supports(model: SirayaModelCapability, feature: AiFeature): boolean {
   switch (aiFeatures[feature].kind) {
     case "chat":
       return model.apiFormats.includes("openai_chat") &&
-        ((feature !== "research" && feature !== "discovery") || model.category === "text");
+        ((feature !== "research" && feature !== "discovery" && feature !== "classification") || model.category === "text");
     case "responses": return model.apiFormats.includes("openai_responses");
     case "image": return model.capabilityTags.includes("image_generation");
     case "video": return model.capabilityTags.includes("video_generation");
@@ -77,7 +77,7 @@ export async function aiAdminPage(request: Request, env: AiAdminEnv, url: URL,
   const settingsRows = features.map(feature => {
     const selected = feature === "research" ? research?.analysis_model : settings.get(feature);
     const available = options(feature, env, registry);
-    const defaultLabel = feature === "research" || feature === "discovery" ? "Deployment default (" + defaultModel + ")" :
+    const defaultLabel = feature === "research" || feature === "discovery" || feature === "classification" ? "Deployment default (" + defaultModel + ")" :
       aiFeatures[feature].kind === "probe" ? "All configured probe models" : "Use the caller’s requested model";
     return `<form class="ai-setting" method="post" action="/admin/ai"><input type="hidden" name="feature" value="${feature}">
       <label for="model-${feature}">${escape(aiFeatures[feature].label)}</label>

@@ -1,13 +1,14 @@
 import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
-import { identity, knownOutput, type Offer } from "./market-reader.js";
+import { identity, knownOutput, modelFamily, type Offer } from "./market-reader.js";
 import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
 import { isAggregatorSource } from "./market-sources.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
 
+const modelLabel=(key:string)=>key.replace(/^vendor-(?:domain-)?(?=[^/]+\/)/,"");
 const esc=(v:unknown)=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const link=(url:string,label:string)=>'<a href="'+esc(url)+'">'+esc(label)+'</a>';
 const parameter=(k:string,v:string)=>"/market?"+new URLSearchParams({[k]:v});
@@ -32,29 +33,6 @@ const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
 const originMatches=(source:string,vendor:string)=>(originalVendors[source]??source)===vendor;
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent",kling:"kuaishou"};
-function modelFamily(key:string,fallback:string){
-  const id=key.split("/").at(-1)!.toLowerCase();
-  const families:[RegExp,string][]=[
-    [/^(?:dola-)?seedream/,"Seedream"],[/^(?:dola-)?seededit/,"SeedEdit"],
-    [/^cogvideox/,"CogVideoX"],[/^cogview/,"CogView"],[/^cosyvoice/,"CosyVoice"],[/^paraformer/,"Paraformer"],
-    [/^music-\d/,"MiniMax Music"],[/^image-\d/,"MiniMax Image"],[/^video-\d/,"MiniMax Video"],
-    [/^chatgpt-image/,"GPT Image"],[/^chatgpt-4o/,"GPT"],[/^codex-/,"Codex"],[/^computer-use-/,"Computer Use"],
-    [/^whisper-/,"Whisper"],[/^tts-/,"OpenAI TTS"],[/moderation/,"OpenAI Moderation"],
-    [/^(?:babbage|davinci)-/,"GPT (legacy)"],
-    [/^claude-/,"Claude"],[/^(gemini|gemma|imagen|veo|lyria)(?:-|\d)/,""],[/^gpt-/,"GPT"],
-    [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
-    [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
-    [/^minimax-h|^hailuo/,"Hailuo"],[/^minimax-/,"MiniMax"],[/^speech-/,"MiniMax Speech"],
-    [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
-    [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
-  ];
-  if(/^text-embedding/.test(id))return key.startsWith("alibaba/")?"Alibaba Text Embeddings":"OpenAI Text Embeddings";
-  const known=families.find(([pattern])=>pattern.test(id));
-  if(known)return known[1]||id.split("-")[0].replace(/^./,c=>c.toUpperCase());
-  const label=fallback.trim().toLowerCase().replace(/^(?:openai |anthropic |google |alibaba )/,"");
-  if(!label||/^(?:other|audio|image|video|text|embedding|rerank|unknown)$/.test(label))return "Unclassified";
-  return label.replace(/\b\w/g,c=>c.toUpperCase());
-}
 const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle","ID type"];
 function report(rows:string[][],showAggregators:boolean) {
   const columns=reportHeaders.map((_,i)=>i).filter(i=>i!==(showAggregators?3:4));
@@ -380,9 +358,9 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
     const related=o.apiId&&o.idType&&row.source!=="kling"?link(parameter("model",identity(o.apiId,row.source)),o.apiId):esc(o.apiId);
     const accountAccess=accountScoped(row.source)?'<br>'+esc(o.accountCalls?.length?"Inference verified: "+o.accountCalls.map(r=>r.scope+" · "+r.at).join(", "):
       o.accountListings?.length?"Listed by account API: "+o.accountListings.join(", "):"Account access unverified"):"";
-    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType&&row.source!=="kling" ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
+    return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType&&row.source!=="kling" ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(o.classification?o.outputs.join(", "):knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
-      '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
+      '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.classification?"\n"+esc(o.classification.quote)+" · "+link(o.classification.url,"Classification evidence"):"")+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
   }));
   const vendor=key.split("/")[0];
@@ -395,7 +373,7 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
   const hidden='<input type="hidden" name="model" value="'+esc(key)+'">';
   const siraya=Object.entries(await officialPrices(env.SIRAYA_REGISTRY)).find(([id])=>identity(id)===key);
   const sirayaPrice=siraya?'<h2>SIRAYA list prices</h2>'+priceDetails(siraya[1],esc):'';
-  return layout('<h2>'+esc(key)+'</h2><form>'+hidden+'<label>Uncached text input tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>Output tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>Compare request cost</button></form>'+
+  return layout('<h2>'+esc(modelLabel(key))+'</h2><form>'+hidden+'<label>Uncached text input tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>Output tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>Compare request cost</button></form>'+
     (origins.length?'<h3>Original providers</h3>'+table(offerHeaders,origins):'')+
     (platforms.length?'<h3>Aggregators</h3>'+table([...offerHeaders,"Origin verification"],platforms):'')+
     '<details><summary>Review checklist</summary><ol><li>Verify the exact model version and lifecycle dates against official documentation. Record ambiguous aliases and supporting URLs.</li><li>Verify availability for the target region and account, then run a representative request.</li><li>Compare billing for the same workload. Record price, limits, expected margin and any commercial or privacy constraints.</li><li>Record the proposed decision, owner, evidence and follow-up date in the review rationale.</li></ol></details>'+
@@ -493,12 +471,18 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const router=new Set(live?.models.flatMap(m=>[m.id.toLowerCase(),identity(m.id)])??[]);
   const looseId=(id:string)=>id.split("/").at(-1)!.toLowerCase().replace(/^(?:(?:fw|dola|siraya)-)+/,"").replace(/[^a-z0-9]/g,"");
   const similar=new Set(live?.models.map(m=>looseId(m.id))??[]);
-  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,json_extract(o.payload,'$.idType') id_type,json_extract(o.payload,'$.accountCalls') account_calls,json_extract(o.payload,'$.apiId') api_id,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;id_type:string|null;account_calls:string|null;api_id:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
-  const groups=new Map<string,{sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
+  const rows=(await db.prepare("SELECT o.model_key,json_extract(o.payload,'$.family') family,json_extract(o.payload,'$.classification') classification,json_extract(o.payload,'$.outputs') outputs,json_extract(o.payload,'$.listed') listed,json_extract(o.payload,'$.deprecated') deprecated,json_extract(o.payload,'$.eol') eol,json_extract(o.payload,'$.lifecycle') lifecycle,json_extract(o.payload,'$.idType') id_type,json_extract(o.payload,'$.accountCalls') account_calls,json_extract(o.payload,'$.apiId') api_id,o.source,o.first_seen,o.baseline,r.decision FROM market_offers o LEFT JOIN market_reviews r USING(model_key) JOIN (SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) s ON s.source=o.source AND s.at=o.last_seen ORDER BY o.first_seen DESC,o.model_key").all<{model_key:string;family:string;classification:string|null;outputs:string;listed:string|null;deprecated:string|null;eol:string|null;lifecycle:string|null;id_type:string|null;account_calls:string|null;api_id:string|null;source:string;first_seen:string;baseline:number;decision:string|null}>()).results;
+  const groups=new Map<string,{classified:boolean;sources:string[];family:string;outputs:Set<string>;seen:string;baseline:boolean;decision:string;dates:typeof rows}>();
   for(const r of rows){
-    const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
+    const g=groups.get(r.model_key)??{classified:false,sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
     g.dates.push(r);
-    if(!g.sources.includes(r.source))g.sources.push(r.source);for(const v of JSON.parse(r.outputs))g.outputs.add(v);
+    if(!g.sources.includes(r.source))g.sources.push(r.source);
+    if(r.classification&&!g.classified){
+      g.classified=true;
+      g.family=r.family;
+      g.outputs.clear();
+    }
+    if(Boolean(r.classification)===g.classified)for(const v of JSON.parse(r.outputs))g.outputs.add(v);
     if(r.first_seen<=g.seen){g.seen=r.first_seen;g.baseline=Boolean(r.baseline);}
     groups.set(r.model_key,g);
   }
@@ -542,11 +526,11 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const vendor=key.split("/")[0];
       const origin=g.sources.filter(s=>!aggregators.has(s)), platform=g.sources.filter(s=>aggregators.has(s));
       const verified=origin.some(s=>originMatches(s,vendor));
-      const family=modelFamily(key,g.family);
+      const family=g.classified?g.family:modelFamily(key,g.family);
       const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(!aggregators.has(b.source)&&originMatches(b.source,vendor))-Number(!aggregators.has(a.source)&&originMatches(a.source,vendor))||a.listed!.localeCompare(b.listed!))[0];
       const lifecycle=(field:"deprecated"|"eol")=>[...new Set(g.dates.filter(r=>r[field]).map(r=>r[field]+" ("+(names.get(r.source)??r.source)+")"))].join(", ")||"Unknown";
-      return [link(parameter("model",key),key),...[
-        family,knownOutput(key)??[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
+      return [link(parameter("model",key),modelLabel(key)),...[
+        family,g.classified?[...g.outputs].join(", "):knownOutput(key)??[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),
         platform.map(s=>names.get(s)??s).join(", "),verified?"Origin confirmed":"Needs verification",
         state(key,g.sources),date?.listed??g.seen.slice(0,10),date?names.get(date.source)??date.source:"First scan",
         lifecycle("deprecated"),lifecycle("eol"),g.baseline?"Baseline":"New discovery",decisionLabel(g.decision),lifecycleStatus(key,g.dates),[...new Set(g.dates.filter(r=>r.id_type).map(r=>r.id_type))].join(", ")||"—"

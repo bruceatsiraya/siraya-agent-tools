@@ -1,3 +1,4 @@
+import { classifyMarketOffers } from "./market-classification.js";
 import { collect, getPage, visibleText, type Offer } from "./market-reader.js";
 import { verifyAccountAccess } from "./market-account-access.js";
 import { sourcesFor, sourceAcceptsScan } from "./market-discovery.js";
@@ -79,6 +80,9 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
     page = data.page;
     catalogueHasRates=data.offers.some(offer=>offer.rate);
     if(source.aggregator)await matchOriginalModels(env.SIRAYA_METADATA,source,data.offers);
+    if(!isAggregatorSource(source)){
+      await classifyMarketOffers(env,source,data.offers,page).catch(()=>console.warn("Market classification unavailable",source.id));
+    }
     const access=await verifyAccountAccess(env.SIRAYA_METADATA,env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
     await persistCatalog(env.SIRAYA_METADATA,source.id,at,data.offers);
     if(access)await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count,detail) VALUES(?,?,'account',?,?,?)")

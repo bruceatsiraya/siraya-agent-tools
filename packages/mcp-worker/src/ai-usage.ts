@@ -6,6 +6,7 @@ export const aiFeatures = {
   video: { label: "MCP video generation", kind: "video" },
   research: { label: "Model metadata research", kind: "chat" },
   discovery: { label: "Market source discovery", kind: "chat" },
+  classification: { label: "Market model classification", kind: "chat" },
   alibaba: { label: "Alibaba Cloud verification", kind: "probe" },
   tencent: { label: "Tencent Cloud verification", kind: "probe" }
 } as const;

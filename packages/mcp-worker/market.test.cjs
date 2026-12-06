@@ -10,7 +10,7 @@ const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
-  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0015_market_source_renames.sql']){
+  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0014_ai_usage.sql','0015_market_source_renames.sql']){
     sqlite.exec(readFileSync(__dirname+'/migrations/'+migration,'utf8'));
   }
   return {prepare(sql){
@@ -237,4 +237,28 @@ test('reads explicitly published model IDs when the catalogue is an official doc
   const offers=readDocumentCatalogue(source,body,'https://sample.ai/pricing');
   assert.deepEqual(offers.map(row=>row.id),['vendor/pixel-3','nova-2','video-v2']);
   assert.equal(offers.find(row=>row.id==='nova-2').evidence,'nova-2 | $0.03');
+});
+
+test('market classification validates official excerpts before persisting model metadata',async()=>{
+  const {classifyMarketOffers}=load('packages/mcp-worker/src/market-classification.ts');
+  const db=database(), url='https://sample.ai/models';
+  const source={id:'vendor-domain-sample.ai',name:'Sample',page:url,docs:url,pricing:url};
+  const env={SIRAYA_METADATA:db,SIRAYA_ENRICHMENT_API_KEY:'test-only',SIRAYA_REGISTRY:{get:async()=>null,put:async()=>{}}};
+  const input=[
+    {...offer,id:'nova-2',key:source.id+'/nova-2',family:'other'},
+    {...offer,id:'nova-3',key:source.id+'/nova-3',family:'other'}
+  ];
+  const fetchBefore=global.fetch;
+  global.fetch=async()=>Response.json({choices:[{message:{content:JSON.stringify({models:[
+    {id:'nova-2',family:'Nova',inputs:['text'],outputs:['video'],url,quote:'Nova-2: generates video from text'},
+    {id:'nova-3',family:'Nova',inputs:['text'],outputs:['video'],url,quote:'Nova-3: generates video from text'}
+  ]})}}]});
+  try{
+    await classifyMarketOffers(env,source,input,{url,body:'<p>Nova-2: generates video from text</p><p>Nova-3: Preview</p>'});
+    assert.deepEqual(input[0].classification,{url,quote:'Nova-2: generates video from text'});
+    assert.deepEqual(input[0].outputs,['video']);
+    assert.equal(input[1].classification,undefined);
+  }finally{
+    global.fetch=fetchBefore;
+  }
 });

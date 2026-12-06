@@ -19,6 +19,30 @@ export interface Offer {
   accountListings?: string[];
   accountCalls?: {scope:string;at:string}[];
   rate?: Record<string, unknown>;
+  classification?: {url:string;quote:string};
+}
+export function modelFamily(key:string,fallback:string){
+  const id=key.split("/").at(-1)!.toLowerCase();
+  const families:[RegExp,string][]=[
+    [/^(?:dola-)?seedream/,"Seedream"],[/^(?:dola-)?seededit/,"SeedEdit"],
+    [/^cogvideox/,"CogVideoX"],[/^cogview/,"CogView"],[/^cosyvoice/,"CosyVoice"],[/^paraformer/,"Paraformer"],
+    [/^music-\d/,"MiniMax Music"],[/^image-\d/,"MiniMax Image"],[/^video-\d/,"MiniMax Video"],
+    [/^chatgpt-image/,"GPT Image"],[/^chatgpt-4o/,"GPT"],[/^codex-/,"Codex"],[/^computer-use-/,"Computer Use"],
+    [/^whisper-/,"Whisper"],[/^tts-/,"OpenAI TTS"],[/moderation/,"OpenAI Moderation"],
+    [/^(?:babbage|davinci)-/,"GPT (legacy)"],
+    [/^claude-/,"Claude"],[/^(gemini|gemma|imagen|veo|lyria)(?:-|\d)/,""],[/^gpt-/,"GPT"],
+    [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
+    [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
+    [/^minimax-h|^hailuo/,"Hailuo"],[/^minimax-/,"MiniMax"],[/^speech-/,"MiniMax Speech"],
+    [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
+    [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
+  ];
+  if(/^text-embedding/.test(id))return key.startsWith("alibaba/")?"Alibaba Text Embeddings":"OpenAI Text Embeddings";
+  const known=families.find(([pattern])=>pattern.test(id));
+  if(known)return known[1]||id.split("-")[0].replace(/^./,c=>c.toUpperCase());
+  const label=fallback.trim().toLowerCase().replace(/^(?:openai |anthropic |google |alibaba )/,"");
+  if(!label||/^(?:other|audio|image|video|text|embedding|rerank|unknown)$/.test(label))return "Unclassified";
+  return label.replace(/\b\w/g,c=>c.toUpperCase());
 }
 export function knownOutput(key:string):string|undefined {
   const id=key.split("/").at(-1)!.toLowerCase();
