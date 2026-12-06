@@ -205,10 +205,8 @@ async function inspect(db:D1Database,env:DiscoveryEnv,origin:string,provider:Pro
     throw first.status==="rejected"?first.reason:Error("Official website could not be read");
   }
   const paths=new Set(homes.flatMap(page=>siteLinks(page.body,page.url,domain)));
-  if(aggregator){
-    for(const page of homes){
-      for(const route of ["/models","/docs","/llms.txt"])paths.add(new URL(route,page.url).href);
-    }
+  for(const page of homes){
+    for(const route of ["/models","/docs","/llms.txt"])paths.add(new URL(route,page.url).href);
   }
   const support=[...paths].filter(address=>docsPath.test(new URL(address).hostname+new URL(address).pathname))
     .sort((a,b)=>new URL(a).pathname.length-new URL(b).pathname.length).slice(0,6);
@@ -246,28 +244,27 @@ async function inspect(db:D1Database,env:DiscoveryEnv,origin:string,provider:Pro
     if(offers.length&&(price||offers.some(offer=>offer.rate)))return definition;
   }
   if(!price)throw Error("Official website found at "+homeOrigin+"; pricing page or catalogue prices could not be verified");
-  const cataloguePages=[...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,...(aggregator?[price]:[]),...homes]
+  const cataloguePages=[...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,price,...homes]
     .filter(page=>!/\/(?:sitemap\.xml|llms\.txt)$/.test(new URL(page.url).pathname));
   for(const page of cataloguePages){
 
     const definition:Definition={...identity,page:page.url,pricing:price.url,docs:docs??page.url,domain,aggregator};
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
-    if(aggregator){
-      definition.catalogueFormat="document";
-      if(readDocumentCatalogue(marketSource(definition),page.body,page.url).length)return definition;
-      continue;
+    if(!aggregator){
+      definition.documentedIds=true;
+      if(readPage(marketSource(definition),page.body,page.url).length)return definition;
+      delete definition.documentedIds;
     }
-    definition.documentedIds=true;
-    if(readPage(marketSource(definition),page.body,page.url).length)return definition;
+    definition.catalogueFormat="document";
+    if(readDocumentCatalogue(marketSource(definition),page.body,page.url).length)return definition;
   }
-  if(aggregator){
-    const candidate=await identifyDocumentModels(db,env,[price,...cataloguePages]).catch(()=>undefined);
+  const candidate=await identifyDocumentModels(db,env,[price,...cataloguePages]).catch(()=>undefined);
     if(candidate){
       const definition:Definition={...identity,domain,aggregator,page:candidate.page.url,pricing:price.url,
         docs:docs??candidate.page.url,catalogueFormat:"document",documentIds:candidate.ids};
       if(readDocumentCatalogue(marketSource(definition),candidate.page.body,candidate.page.url).length)return definition;
     }
-  }
+
   const checked=[...new Set(cataloguePages.map(page=>new URL(page.url).pathname))].slice(0,6).join(", ");
   throw Error("Official website found at "+homeOrigin+"; no public model identifiers could be verified. Checked: "+checked);
 }

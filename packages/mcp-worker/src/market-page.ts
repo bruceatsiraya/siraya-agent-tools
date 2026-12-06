@@ -174,12 +174,13 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
     const runsFor=runs.filter(r=>r.source===s.id);
     const hidden='<input type="hidden" name="source" value="'+esc(s.id)+'">';
     const actions=s.disabled?form("enable",hidden,"Enable"):form("scan",hidden,"Rescan")+form("disable",hidden,"Disable");
+    const move=s.removable&&isAggregator?form("move-to-original",hidden,"Move to Original providers"):"";
     const remove=s.removable?'<details><summary>Delete</summary><p>Delete this source, its discovery requests, and its scan history?</p>'+
       form("delete",hidden,"Delete source")+'</details>':"";
     return [esc(s.name)+(s.disabled?'<br><span class="muted">Disabled</span>':""),[link(s.page,"Catalogue"),link(s.pricing,"Pricing"),link(s.docs,"API documentation"),s.api?'<code>'+esc(s.api)+'</code>':'Public web'].join('<br>'),
       runsFor.map(r=>esc([r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · "))).join('<br>')||"Awaiting first scan",
       docs.filter(d=>d.source===s.id).map(d=>link(parameter("snapshot",d.digest),d.kind+" · "+d.at)).join("<br>"),
-      write?actions+remove:""];
+      write?actions+move+remove:""];
   }));
   const rescanAll=write?`<button type="button" id="rescan-all">Rescan all</button> <span id="rescan-progress" role="status"></span>
     <script>
@@ -420,6 +421,11 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
         const run=(await db.prepare("SELECT * FROM market_runs WHERE source=? AND at=? ORDER BY kind").bind(s.id,at).all<Run>()).results;
         return Response.json({ok:run.length>0&&run.every(r=>r.status==="ok"),summary:run.map(r=>[r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · ")).join("\n")},{headers:{"cache-control":"no-store"}});
       }
+    }else if(action==="move-to-original"){
+      const source=(await sourcesFor(db)).find(item=>item.id===data.get("source"));
+      if(!source?.removable||!source.aggregator)return new Response("Source cannot be moved",{status:400});
+      await db.prepare("UPDATE market_source_requests SET definition=json_remove(definition,'$.aggregator') WHERE json_extract(definition,'$.id')=?")
+        .bind(source.id).run();
     }else if(action==="disable"||action==="enable"||action==="delete"){
       const source=(await sourcesFor(db)).find(item=>item.id===data.get("source"));
       if(!source || action==="delete"&&!source.removable)return new Response("Unknown or non-removable source",{status:400});
