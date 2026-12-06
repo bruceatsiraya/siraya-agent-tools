@@ -8,10 +8,14 @@ export interface MarketSource {
   api?: string;
   disabled?: boolean;
   removable?: boolean;
+  aggregator?: boolean;
+  catalogueFormat?: "json";
   read?: (address:string)=>Promise<{url:string;body:string}>;
   pattern?: RegExp;
   links?: RegExp;
 }
+const builtInAggregators=new Set(["openrouter","infron","aws","azure"]);
+export const isAggregatorSource=(source:MarketSource)=>source.aggregator===true||builtInAggregators.has(source.id);
 export const marketSources: MarketSource[] = [
   { id: "openrouter", name: "OpenRouter", api: "https://openrouter.ai/api/v1/models", page: "https://openrouter.ai/models", pricing: "https://openrouter.ai/models", docs: "https://openrouter.ai/docs/api/api-reference/models/get-models" },
   { id: "infron", name: "Infron", api: "https://infron.ai/api/market/all/models", page: "https://infron.ai/models", pricing: "https://infron.ai/models", docs: "https://infron.ai/models/z-ai/glm-4.6v/api-reference", links: /^\/models\/([\w.-]+\/[\w.:-]+)\/?$/ },

@@ -155,3 +155,56 @@ test('source controls disable all aliases, preserve history, and delete discover
   await persistCatalog(db,id,'2026-01-02T00:00:00.000Z',[offer]);
   assert.equal(db.prepare('SELECT count(*) n FROM market_runs').first().n,0);
 });
+
+test('self-service aggregator discovery stores rates and maps only supported original model identities',async()=>{
+  const db=database();
+  const at='2026-01-01T00:00:00.000Z';
+  await persistCatalog(db,'xai',at,[offer]);
+  const headers={authorization:'Bearer test-only'};
+  const env={ADMIN_TOKEN:'test-only',SIRAYA_METADATA:db,SIRAYA_REGISTRY:{put:async()=>{},get:async()=>null}};
+  const registry=async()=>({models:[]});
+  const api='https://api.sample.ai/v1/models';
+  const payload={data:[
+    {id:'grok-4',pricing:{prompt:'0.000001'}},
+    {id:'grok-alias',upstream_model_id:'x-ai/grok-4',pricing:{completion:'0.000002'}},
+    {id:'unverified-1',pricing:{prompt:'0.000001'}}
+  ]};
+  const fetchBefore=global.fetch;
+  global.fetch=async address=>{
+    const url=new URL(address);
+    if(url.hostname==='cloudflare-dns.com'){
+      return Response.json({Status:0,Answer:[{type:1,data:'104.16.1.2'}]});
+    }
+    if(url.hostname==='openrouter.ai')return Response.json({data:[]});
+    if(url.hostname==='www.bing.com')return new Response('<item><link>https://sample.ai/</link></item>');
+    if(url.href===api)return Response.json(payload);
+    if(url.href==='https://sample.ai/'){
+      return new Response('<title>Sample AI</title><a href="'+api+'">Models API</a>');
+    }
+    return new Response('Unavailable',{status:404});
+  };
+  try{
+    const routes='https://example.org/market?tab=sources';
+    const get=async()=>await (await marketPage(new Request(routes,{headers}),env,registry)).text();
+    for(const name of ['Sample','https://sample.ai/']){
+      const response=await marketPage(new Request(routes,{
+        method:'POST',headers,body:new URLSearchParams({action:'request-aggregator',name})
+      }),env,registry);
+      assert.equal(response.status,303);
+    }
+    const source='aggregator-domain-sample.ai';
+    const rows=db.prepare('SELECT model_key,payload FROM market_offers WHERE source=? ORDER BY id').bind(source).all().results;
+    assert.deepEqual(rows.map(row=>row.model_key),['xai/grok-4','xai/grok-4',source+'/unverified-1']);
+    assert.equal(JSON.parse(rows[0].payload).rate.prompt,'0.000001');
+    assert.equal(db.prepare('SELECT count(*) n FROM market_source_requests WHERE json_extract(definition,\'$.id\')=?').bind(source).first().n,2);
+    const page=await get();
+    assert.match(page,/<h3>Aggregators<\/h3>[\s\S]*Sample AI/);
+    assert.match(page,/<button>Discover aggregator<\/button>/);
+    assert.match(page,/catalog ok \(3 records\)/);
+    const report=await (await marketPage(new Request('https://example.org/market?tab=all&source=aggregators',{headers}),env,registry)).text();
+    assert.match(report,/Origin confirmed/);
+    assert.match(report,/Needs verification/);
+  }finally{
+    global.fetch=fetchBefore;
+  }
+});

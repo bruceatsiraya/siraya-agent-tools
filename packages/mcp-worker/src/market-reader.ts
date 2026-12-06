@@ -40,8 +40,8 @@ function offer(source: MarketSource, id: string, url: string, evidence: string):
   const slug = id.split("/").at(-1)!;
   const model = inferCapabilities({ id: slug });
   const owner = ({ zai: "z-ai", xai: "x-ai", alibaba: "qwen", moonshot: "moonshotai" } as Record<string,string>)[source.id] ??
-    (["openrouter","infron","aws","azure"].includes(source.id) ? undefined : source.id);
-  return { id, key: identity(id, owner), family: model.family, inputs: model.inputModalities,
+    (source.aggregator || ["openrouter","infron","aws","azure"].includes(source.id) ? undefined : source.id);
+  return { id, key: source.aggregator&&!id.includes("/")?source.id+"/"+id.toLowerCase():identity(id,owner), family: model.family, inputs: model.inputModalities,
     outputs: model.outputModalities, url, evidence };
 }
 export function visibleText(html: string) {
@@ -127,6 +127,39 @@ async function catalogApi(source: MarketSource) {
     if (payload.data.length === 0) break;
   }
   throw Error("Incomplete catalog pagination");
+}
+export function readAggregatorCatalogue(source:MarketSource,body:string,url:string):Offer[] {
+  const payload:unknown=JSON.parse(body);
+  const envelope=payload as {data?:unknown;models?:unknown}|null;
+  const items=Array.isArray(payload)?payload:envelope?.data??envelope?.models;
+  if(!Array.isArray(items))return [];
+  const rows=new Map<string,Offer>();
+  for(const item of items){
+    if(!item||typeof item!=="object")continue;
+    const id=item.id??item.model_id??item.model_id_str;
+    if(typeof id!=="string"||!validModelId(id))continue;
+    const row=offer(source,id,url,typeof item.name==="string"?item.name.slice(0,400):id);
+    const upstream=item.upstream_model_id??item.canonical_slug;
+    const vendor=item.provider??item.publisher;
+    if(typeof upstream==="string"&&validModelId(upstream)&&upstream.includes("/")){
+      row.key=identity(upstream);
+      row.evidence+=" · upstream model: "+upstream;
+    }else if(!id.includes("/")&&typeof vendor==="string"&&/^[\w.-]+$/.test(vendor)){
+      row.key=identity(id,vendor.toLowerCase());
+      row.evidence+=" · provider: "+vendor;
+    }
+    const rate=item.pricing;
+    if(rate&&typeof rate==="object"&&!Array.isArray(rate)&&Object.keys(rate).length)row.rate=rate;
+    const input=modalities(item.architecture?.input_modalities);
+    const output=modalities(item.architecture?.output_modalities);
+    if(input.length)row.inputs=input;
+    if(output.length)row.outputs=output;
+    rows.set(id.toLowerCase(),row);
+  }
+  return [...rows.values()];
+}
+function validModelId(id:string) {
+  return id.length<=200&&/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)*$/i.test(id);
 }
 function dateOnly(value:unknown) {
   if(typeof value==="number" && value>0 && value<253402300800) return new Date(value*1000).toISOString().slice(0,10);
@@ -326,7 +359,7 @@ export async function collect(source: MarketSource) {
   }
   else {
     page = await (source.read??getPage)(source.page);
-    offers = readPage(source,page.body,page.url);
+    offers = source.catalogueFormat==="json"?readAggregatorCatalogue(source,page.body,page.url):readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
   const vendorDocs:Record<string,string[]> = {

@@ -3,6 +3,7 @@ import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { identity, knownOutput, type Offer } from "./market-reader.js";
 import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
+import { isAggregatorSource } from "./market-sources.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -29,7 +30,7 @@ type Review={decision:string;note:string;actor:string;updated:string};
 const decisions=["待評估","評估中","計畫上架","暫緩"];
 const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
-const aggregators=new Set(["openrouter","infron","aws","azure"]);
+const originMatches=(source:string,vendor:string)=>(originalVendors[source]??source)===vendor;
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent",kling:"kuaishou"};
 function modelFamily(key:string,fallback:string){
   const id=key.split("/").at(-1)!.toLowerCase();
@@ -169,7 +170,7 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
   const docs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_documents) WHERE n<=2").all<Doc>()).results;
   const requests=(await db.prepare("SELECT name,requested,detail,json_extract(definition,'$.id') AS source FROM market_source_requests ORDER BY requested DESC").all<{name:string;requested:string;detail:string;source:string|null}>()).results;
   const disabled=new Set(marketSources.filter(source=>source.disabled).map(source=>source.id));
-  const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>aggregators.has(s.id)===isAggregator).map(s=>{
+  const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>isAggregatorSource(s)===isAggregator).map(s=>{
     const runsFor=runs.filter(r=>r.source===s.id);
     const hidden='<input type="hidden" name="source" value="'+esc(s.id)+'">';
     const actions=s.disabled?form("enable",hidden,"Enable"):form("scan",hidden,"Rescan")+form("disable",hidden,"Disable");
@@ -201,7 +202,11 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
         button.disabled=false;
       };
     </script>`:"";
-  return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
+  const input=(label:string)=>'<label>'+label+' <input name="name" maxlength="240" required></label>';
+  return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+
+    (write?form("request",input("Provider name or official website"),"Discover source"):"")+
+    '<h3>Aggregators</h3>'+sourceTable(true)+
+    (write?form("request-aggregator",input("Aggregator name or official website"),"Discover aggregator"):"")+
     requests.map(r=>{
       const kling=isKlingRequest(r.name);
       const inactive=disabled.has(kling?"kling":r.source??"");
@@ -380,7 +385,8 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
   }));
   const vendor=key.split("/")[0];
-  const verified=rows.some(row=>originalVendors[row.source]===vendor);
+  const aggregators=new Set(marketSources.filter(isAggregatorSource).map(source=>source.id));
+  const verified=rows.some(row=>!aggregators.has(row.source)&&originMatches(row.source,vendor));
   const offerHeaders=["Channel","Model ID","Input → output","Text estimate","Terms and sources","Listed","Deprecation","EOL","ID type"];
   const origins=parts.filter((_,i)=>!aggregators.has(rows[i].source));
   const platforms=parts.filter((_,i)=>aggregators.has(rows[i].source))
@@ -432,11 +438,11 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       if(!decisions.includes(decision)||!await db.prepare("SELECT 1 FROM market_offers WHERE model_key=? LIMIT 1").bind(key).first())return new Response("Invalid review",{status:400});
       await db.prepare("INSERT OR REPLACE INTO market_reviews VALUES(?,?,?,?,?)").bind(key,decision,String(data.get("note")??"").slice(0,2000),user.username,at).run();
       next=parameter("model",key);
-    }else if(action==="request"){
+    }else if(action==="request"||action==="request-aggregator"){
       const name=String(data.get("name")??"").trim();
       if(!name||name.length>240)return new Response("Invalid source",{status:400});
       await db.prepare("INSERT OR IGNORE INTO market_source_requests(name,actor,requested) VALUES(?,?,?)").bind(name,user.username,at).run();
-      const source=await discover(db,name,env,at);
+      const source=await discover(db,name,env,at,action==="request-aggregator");
       if(source&&await sourceAcceptsScan(db,source.id,at)){
         await scanSource(env,source,at);
         await auditSource(env,source,at);
@@ -472,7 +478,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   for(const r of rows){
     const g=groups.get(r.model_key)??{sources:[],family:r.family,outputs:new Set<string>(),seen:r.first_seen,baseline:false,decision:r.decision??decisions[0],dates:[]};
     g.dates.push(r);
-    g.sources.push(r.source);for(const v of JSON.parse(r.outputs))g.outputs.add(v);
+    if(!g.sources.includes(r.source))g.sources.push(r.source);for(const v of JSON.parse(r.outputs))g.outputs.add(v);
     if(r.first_seen<=g.seen){g.seen=r.first_seen;g.baseline=Boolean(r.baseline);}
     groups.set(r.model_key,g);
   }
@@ -483,12 +489,14 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     if(similar.has(looseId(key)) || sources.every(s=>s==="aws"))return "Identity needs review";
     return "Unmatched";
   }
+  const marketSources=await sourcesFor(db);
+  const aggregators=new Set(marketSources.filter(isAggregatorSource).map(source=>source.id));
   const showAggregators=params.get("source")==="aggregators";
   const sourceTab=(value:string,label:string,current:boolean)=>'<a '+(current?'aria-current="page" style="font-weight:700" ':'')+'href="/market?'+esc(new URLSearchParams({tab:all?"all":"candidates",source:value}).toString())+'">'+label+'</a>';
   const sourceTabs='<nav aria-label="Model source type">'+sourceTab("origin","Origin providers",!showAggregators)+sourceTab("aggregators","Aggregators",showAggregators)+'</nav>';
   const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
   function lifecycleStatus(key:string, dates:typeof rows) {
-    const original=dates.filter(row=>originalVendors[row.source]===key.split("/")[0]);
+    const original=dates.filter(row=>!aggregators.has(row.source)&&originMatches(row.source,key.split("/")[0]));
     const statusFor=(r:typeof rows[number])=>{
       if(r.lifecycle==="Retired"||r.eol && r.eol<=today)return "Retired";
       if(r.lifecycle==="Deprecated"||r.deprecated && r.deprecated<=today||r.eol)return "Deprecated";
@@ -508,14 +516,14 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       }));
   }
   const cards=[...groups].filter(([key,g])=>(all||state(key,g.sources)==="Unmatched"&&qualifies(key,g.dates))&&g.sources.some(s=>aggregators.has(s)===showAggregators)).sort((a,b)=>b[1].seen.localeCompare(a[1].seen));
-  const names=new Map((await sourcesFor(db)).map(s=>[s.id,s.name]));
+  const names=new Map((marketSources).map(s=>[s.id,s.name]));
   return layout('<h2>'+(all?'All models':'Unlisted candidates')+'</h2><p>'+(!live?.models.length?'The live Router catalogue is unavailable. Candidate checks are paused.':'Router status uses the live catalogue. Origin verification requires an exact model key in the original provider catalogue.')+'</p>'+
     sourceTabs+report(cards.map(([key,g])=>{
       const vendor=key.split("/")[0];
       const origin=g.sources.filter(s=>!aggregators.has(s)), platform=g.sources.filter(s=>aggregators.has(s));
-      const verified=origin.some(s=>originalVendors[s]===vendor);
+      const verified=origin.some(s=>originMatches(s,vendor));
       const family=modelFamily(key,g.family);
-      const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(originalVendors[b.source]===vendor)-Number(originalVendors[a.source]===vendor)||a.listed!.localeCompare(b.listed!))[0];
+      const date=g.dates.filter(r=>r.listed).sort((a,b)=>Number(!aggregators.has(b.source)&&originMatches(b.source,vendor))-Number(!aggregators.has(a.source)&&originMatches(a.source,vendor))||a.listed!.localeCompare(b.listed!))[0];
       const lifecycle=(field:"deprecated"|"eol")=>[...new Set(g.dates.filter(r=>r[field]).map(r=>r[field]+" ("+(names.get(r.source)??r.source)+")"))].join(", ")||"Unknown";
       return [link(parameter("model",key),key),...[
         family,knownOutput(key)??[...g.outputs].join(", "),origin.map(s=>names.get(s)??s).join(", "),

@@ -1,8 +1,9 @@
-import {readPage} from "./market-reader.js";
-import {marketSources,type MarketSource} from "./market-sources.js";
+import {readPage,readAggregatorCatalogue,visibleText} from "./market-reader.js";
+import {marketSources,isAggregatorSource,type MarketSource} from "./market-sources.js";
 
-type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string;documentedIds?:boolean;domain?:string};
+type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string;documentedIds?:boolean;domain?:string;aggregator?:boolean;catalogueFormat?:"json"};
 const modelLinks=/\/(?:models?|model-library)\/([a-z0-9][a-z0-9._-]*\d[a-z0-9._-]*)\/?$/i;
+const aggregatorLinks=/\/(?:models?|model-library)\/([a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*)\/?$/i;
 const documentedIds=/\b(?:[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*_v\d+(?:_\d+)*|v\d+(?:\.\d+)+-\d{8})\b/g;
 const docsPath=/\b(?:docs?|developers?|documentation|api-reference|openapi|llms\.txt)\b/i;
 const cataloguePath=/(?:^|[/_-])(?:models?|model-(?:list|library|catalog|catalogue|overview|reference)|changelog|release-notes)(?:[/.?#_-]|$)/i;
@@ -11,7 +12,7 @@ const pricingPath=/(?:^|[/_-])(?:pricing|credits|pay-as-you-go)(?:[/.?#_-]|$)/i;
 function marketSource(definition:Definition):MarketSource {
   const domain=definition.domain;
   return {...definition,removable:true,
-    ...(definition.documentedIds?{pattern:documentedIds}:{links:modelLinks}),
+    ...(definition.documentedIds?{pattern:documentedIds}:{links:definition.aggregator?aggregatorLinks:modelLinks}),
     ...(domain?{read:(address:string)=>reader(domain)(address)}:{})
   };
 }
@@ -191,7 +192,7 @@ function title(body:string,domain:string) {
     ?? body.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.split(/\s+[|:–—-]\s+/)[0];
   return (label?decode(label).trim():domain).slice(0,80);
 }
-async function inspect(origin:string,provider?:Provider) {
+async function inspect(origin:string,provider:Provider|undefined,aggregator:boolean) {
   const domain=siteDomain(new URL(origin).hostname);
   const read=reader(domain);
   const initial=await Promise.allSettled([...new Set([origin,"https://"+domain,
@@ -218,29 +219,62 @@ async function inspect(origin:string,provider?:Provider) {
   const candidates=[...paths].filter(address=>cataloguePath.test(new URL(address).pathname))
     .sort((a,b)=>Number(docsPath.test(b))-Number(docsPath.test(a))).slice(0,10);
   const prices=[...paths].filter(address=>pricingPath.test(new URL(address).pathname+new URL(address).hash)).slice(0,6);
-  if(!prices.length)throw Error("Official website found at "+homeOrigin+"; pricing page needs verification");
-  const [pages,pricing]=await Promise.all([
-    Promise.allSettled(candidates.map(read)),Promise.allSettled(prices.map(read))
+  const knownApi=[...new Set([...paths,origin])].filter(address=>/\/(?:api\/)?v\d+(?:beta\d*)?\/models\/?$/.test(new URL(address).pathname));
+  const api=aggregator?[...new Set([
+    ...knownApi,...[...new Set(homes.map(page=>new URL(page.url).origin))].map(site=>new URL("/v1/models",site).href),
+    "https://api."+domain+"/v1/models"
+  ])].slice(0,10):[];
+  const [pages,pricing,apiPages]=await Promise.all([
+    Promise.allSettled(candidates.map(read)),Promise.allSettled(prices.map(read)),Promise.allSettled(api.map(read))
   ]);
-  const price=pricing.find(result=>result.status==="fulfilled")?.value;
-  if(!price)throw Error("Official pricing page could not be read");
-  const identity={id:provider?"vendor-"+provider.slug:"vendor-domain-"+domain,name:provider?.name??title(home.body,domain)};
+  const price=pricing.flatMap(result=>result.status==="fulfilled"?[result.value]:[]).find(page=>visibleText(page.body).trim());
+  const identity={
+    id:aggregator?"aggregator-domain-"+domain:provider?"vendor-"+provider.slug:"vendor-domain-"+domain,
+    name:provider?.name??title(home.body,domain)
+  };
+  const docs=docPages.find(doc=>support.includes(doc.url))?.url;
+  for(const result of [...apiPages,...(aggregator?pages:[])]){
+    if(result.status!=="fulfilled")continue;
+    const page=result.value;
+    const definition:Definition={...identity,domain,aggregator,page:page.url,api:page.url,pricing:price?.url??page.url,docs:docs??page.url,catalogueFormat:"json"};
+    const offers=readAggregatorCatalogueIfJson(definition,page);
+    if(offers.length&&(price||offers.some(offer=>offer.rate)))return definition;
+  }
+  if(!price)throw Error("Official website found at "+homeOrigin+"; pricing page or catalogue prices could not be verified");
   for(const page of [...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,...homes]){
     if(/\/(?:sitemap\.xml|llms\.txt)$/.test(new URL(page.url).pathname))continue;
-    const definition:Definition={...identity,page:page.url,pricing:price.url,docs:docPages.find(doc=>support.includes(doc.url))?.url??page.url,domain};
+    const definition:Definition={...identity,page:page.url,pricing:price.url,docs:docs??page.url,domain,aggregator};
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
+    if(aggregator)continue;
     definition.documentedIds=true;
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
   }
   throw Error("Official website found at "+homeOrigin+"; catalogue has no readable model identifiers");
 }
-export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:string):Promise<MarketSource|undefined> {
+function readAggregatorCatalogueIfJson(definition:Definition,page:{body:string;url:string}) {
+  if(!/^\s*[\[{]/.test(page.body))return [];
+  try{return readAggregatorCatalogue(marketSource(definition),page.body,page.url);}catch{return [];}
+}
+export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:string,aggregator=false):Promise<MarketSource|undefined> {
   try{
+    const previousRequest=await db.prepare("SELECT definition FROM market_source_requests WHERE name=?").bind(name).first<{definition:string|null}>();
+    if(previousRequest?.definition&&Boolean((JSON.parse(previousRequest.definition) as Definition).aggregator)!==aggregator){
+      throw Error("This request already belongs to a source of a different type");
+    }
+    const supplied=website(name);
+    if(aggregator){
+      const builtIn=marketSources.find(source=>isAggregatorSource(source)&&(
+        source.name.toLowerCase()===name.toLowerCase()||supplied&&[source.page,source.docs].some(address=>
+          onDomain(supplied,siteDomain(new URL(address).hostname))
+        )
+      ));
+      if(builtIn)return builtIn;
+    }
     if(isKlingRequest(name)){
+      if(aggregator)throw Error("Kling AI is registered as an original provider");
       await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind("Enabled as Kling AI",name).run();
       return marketSources.find(source=>source.id==="kling");
     }
-    const supplied=website(name);
     const providers=await directory().catch(()=>[]);
     const provider=providers.find(candidate=>{
       const origin=officialOrigin(candidate);
@@ -249,7 +283,7 @@ export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:str
         : [candidate.name.toLowerCase(),candidate.slug].includes(name.toLowerCase()));
     });
     const official=provider&&officialOrigin(provider);
-    let origins=supplied?[supplied.origin]:official?[official]:await searchOrigins(name);
+    let origins=supplied?[supplied.href]:official?[official]:await searchOrigins(name);
     if(!origins.length){
       origins=await suggestOrigins(env,name).catch(()=>[]);
       const requests=await db.prepare("SELECT name FROM market_source_requests ORDER BY requested DESC LIMIT 100").all<{name:string}>();
@@ -265,11 +299,15 @@ export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:str
     let error:unknown;
     for(const origin of origins){
       try{
-        const definition=await inspect(origin,provider);
+        const definition=await inspect(origin,provider,aggregator);
         // Preserve the existing source ID when a verified domain is rediscovered through another input.
         const existing=await db.prepare("SELECT definition FROM market_source_requests WHERE definition IS NOT NULL AND (json_extract(definition,'$.domain')=? OR json_extract(definition,'$.id')=?) ORDER BY requested LIMIT 1")
           .bind(definition.domain,definition.id).first<{definition:string}>();
-        if(existing)definition.id=(JSON.parse(existing.definition) as Definition).id;
+        if(existing){
+          const previous=JSON.parse(existing.definition) as Definition;
+          if(Boolean(previous.aggregator)!==aggregator)throw Error("This domain already belongs to a source of a different type");
+          definition.id=previous.id;
+        }
         await db.batch([
           db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=? AND NOT EXISTS (SELECT 1 FROM market_source_controls WHERE source=? AND status='deleted' AND updated>=?)")
             .bind(JSON.stringify(definition),"Discovered "+definition.name+" ("+definition.domain+")",name,definition.id,at),

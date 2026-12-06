@@ -1,7 +1,7 @@
 import { collect, getPage, visibleText, type Offer } from "./market-reader.js";
 import { verifyAccountAccess } from "./market-account-access.js";
 import { sourcesFor, sourceAcceptsScan } from "./market-discovery.js";
-import { type MarketSource } from "./market-sources.js";
+import { isAggregatorSource, type MarketSource } from "./market-sources.js";
 
 export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string; SIRAYA_ENRICHMENT_API_KEY?:string; SIRAYA_API_KEY?:string; SIRAYA_ENRICHMENT_MODEL?:string; SIRAYA_BASE_URL?:string }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message.slice(0,350) : "Scan failed"; }
@@ -52,12 +52,33 @@ export async function persistCatalog(db:D1Database,source:string,at:string,offer
   statements.push(db.prepare("INSERT OR IGNORE INTO market_runs(source,at,kind,status,count) VALUES(?,?,'catalog','ok',?)").bind(source,at,offers.length));
   await db.batch(statements);
 }
+async function matchOriginalModels(db:D1Database,source:MarketSource,offers:Offer[]) {
+  const unqualified=offers.filter(offer=>offer.key===source.id+"/"+offer.id.toLowerCase());
+  if(!unqualified.length)return;
+  const origins=(await sourcesFor(db)).filter(candidate=>!isAggregatorSource(candidate)).map(candidate=>candidate.id);
+  const original=(await db.prepare(
+    "SELECT DISTINCT lower(id) id,model_key FROM market_offers WHERE source IN (SELECT value FROM json_each(?)) "+
+    "AND lower(id) IN (SELECT value FROM json_each(?))"
+  ).bind(JSON.stringify(origins),JSON.stringify(unqualified.map(offer=>offer.id.toLowerCase())))
+    .all<{id:string;model_key:string}>()).results;
+  const matches=new Map<string,string|null>();
+  for(const row of original){
+    matches.set(row.id,matches.has(row.id)?null:row.model_key);
+  }
+  for(const offer of unqualified){
+    const key=matches.get(offer.id.toLowerCase());
+    if(key)offer.key=key;
+  }
+}
 export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
   if(!await sourceAcceptsScan(env.SIRAYA_METADATA,source.id,at))return;
   let page: Awaited<ReturnType<typeof getPage>> | undefined;
+  let catalogueHasRates=false;
   try {
     const data = await collect(source);
     page = data.page;
+    catalogueHasRates=data.offers.some(offer=>offer.rate);
+    if(source.aggregator)await matchOriginalModels(env.SIRAYA_METADATA,source,data.offers);
     const access=await verifyAccountAccess(env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
     await persistCatalog(env.SIRAYA_METADATA,source.id,at,data.offers);
     if(access)await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count,detail) VALUES(?,?,'account',?,?,?)")
@@ -69,6 +90,7 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
   // Structured aggregator prices are already versioned with the offers.
   if (source.id==="openrouter" || source.id==="infron") return;
   try {
+    if(source.catalogueFormat==="json"&&source.page===source.pricing&&!catalogueHasRates)throw Error("Catalogue no longer contains model pricing");
     const prices = page && source.page===source.pricing ? page : await (source.read??getPage)(source.pricing);
     await documentSnapshot(env,source,"pricing",at,prices);
     if(source.id==="kling")await documentSnapshot(env,source,"pricing-image",at,await getPage("https://kling.ai/document-api/pricing/base/image.md"));
