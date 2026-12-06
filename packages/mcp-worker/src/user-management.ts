@@ -1,17 +1,18 @@
 export const userManagementStyles = `
   .users-portal .actions,.staff-toolbar,.staff-tabs,.staff-row-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
   .users-portal .actions{margin:18px 0 28px}.staff-tabs{border-bottom:1px solid var(--line);padding-bottom:12px}
-  .staff-tabs [aria-selected=true]{background:var(--teal);border-color:var(--teal);color:white}
+  .staff-tabs [aria-selected=true]{background:var(--teal);border-color:var(--teal);color:var(--on-accent)}
   .staff-toolbar{margin:16px 0}.staff-toolbar form{display:contents}.staff-toolbar .primary{margin-left:auto}
-  .users-portal select{min-height:42px;padding:5px 9px;border:1px solid #bdc9c3;background:white}
-  .staff-table{overflow:auto;border:1px solid var(--line);border-radius:10px;background:white;margin-bottom:18px}
+  .users-portal select{min-height:42px;padding:5px 9px;border:1px solid var(--field-line);background:var(--surface);color:var(--ink)}
+  .staff-table{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);margin-bottom:18px}
   .staff-table table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
   .staff-table th,.staff-table td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
   .staff-table th{white-space:nowrap}.staff-table td small{display:block;color:var(--muted)}
+  .staff-table tbody tr:last-child td{border-bottom:0}
   .staff-row-actions button{min-height:30px;padding:4px 8px;font-size:.82rem}
-  .users-portal dialog{width:min(440px,calc(100% - 28px));border:1px solid var(--line);border-radius:12px;padding:22px}
-  .users-portal dialog::backdrop{background:#10294380}.users-portal [hidden]{display:none!important}
-  #staff-feedback{min-height:24px}#staff-feedback[data-error=true]{color:#9e3429}
+  .users-portal dialog{width:min(440px,calc(100% - 28px));border:1px solid var(--line);border-radius:12px;padding:22px;background:var(--panel);color:var(--ink)}
+  .users-portal dialog::backdrop{background:var(--shadow-color)}.users-portal [hidden]{display:none!important}
+  #staff-feedback:empty{margin:0}#staff-feedback[data-error=true]{color:var(--coral)}
 `;
 
 export const userManagement = `
@@ -108,7 +109,7 @@ export const userManagement = `
           actorStatus(account.active)+(account.active&&account.must_change_password?' · Password change required':'')+
           (account.active&&account.locked_until&&new Date(account.locked_until)>new Date()?' · Temporarily locked':''));
         cell(row,time(account.created_at));cell(row,account.last_login_at?time(account.last_login_at):'Never signed in');
-        const actions=cell(row,'');actions.className='staff-row-actions';
+        const actions=document.createElement('div');actions.className='staff-row-actions';cell(row,'').append(actions);
         button(actions,'Activity',()=>{get('activity-filters').elements.username.value=account.username;select('activity')});
         if(account.pricing_role==='superadmin'){actions.append('Protected');return}
         if(account.archived_at)return;
