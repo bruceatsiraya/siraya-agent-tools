@@ -182,11 +182,12 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
         button.disabled=false;
       };
     </script>`:"";
-  const classification=write?'<button type="button" id="classify-pending">Classify pending models</button> '+
+  const classification=write?'<label>Model IDs for classification <input id="classify-models" maxlength="1000" placeholder="All unclassified if blank"></label> '+
+    '<button type="button" id="classify-pending">Classify pending models</button> '+
     '<span id="classification-progress" role="status"></span>'+link("/market?tab=classification","Classification results")+
     '<script>document.getElementById("classify-pending").onclick=async event=>{'+
     'const button=event.currentTarget,status=document.getElementById("classification-progress"); button.disabled=true;'+
-    'const request=async action=>{const response=await fetch("/market",{method:"POST",body:new URLSearchParams({action})});'+
+    'const request=async action=>{const response=await fetch("/market",{method:"POST",body:new URLSearchParams({action,models:document.getElementById("classify-models").value})});'+
     'if(!response.ok)throw Error("Classification request failed");return response.json();};'+
     'try{status.textContent="Queuing classification"; let progress=await request("classify-start");'+
     'while(progress.pending){status.textContent=progress.pending+" pending · "+progress.classified+" classified";'+
@@ -402,7 +403,8 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     const data=await request.formData(), action=data.get("action"), at=new Date().toISOString();
     let next="/market?tab=sources";
     if(action==="classify-start"){
-      await queueMarketClassification(env);
+      const ids=String(data.get("models")??"").slice(0,1000).toLowerCase().split(/[\s,]+/).filter(Boolean);
+      await queueMarketClassification(env,ids.length?new Set(ids):undefined);
       return Response.json(await marketClassificationProgress(db));
     }else if(action==="classify-batch"){
       return Response.json(await runMarketClassificationBatch(env));

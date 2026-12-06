@@ -3,7 +3,7 @@ import {sourceAcceptsScan,sourcesFor} from "./market-discovery.js";
 import {modelFamily,type Offer} from "./market-reader.js";
 import type {MarketEnv} from "./market-scan.js";
 
-export async function queueMarketClassification(env:MarketEnv) {
+export async function queueMarketClassification(env:MarketEnv,models?:ReadonlySet<string>) {
   const db=env.SIRAYA_METADATA;
   const active=new Set((await sourcesFor(db)).filter(source=>!source.disabled).map(source=>source.id));
   const rows=(await db.prepare(
@@ -12,7 +12,7 @@ export async function queueMarketClassification(env:MarketEnv) {
     "ON o.source=latest.source AND o.last_seen=latest.at WHERE json_type(o.payload,'$.classification') IS NULL"
   ).all<{source:string;id:string;payload:string}>()).results;
   const ids=rows.filter(row=>{
-    if(!active.has(row.source))return false;
+    if(!active.has(row.source)||models&&!models.has(row.id.toLowerCase()))return false;
     const offer=JSON.parse(row.payload) as Offer;
     return modelFamily(offer.key,offer.family)==="Unclassified";
   });

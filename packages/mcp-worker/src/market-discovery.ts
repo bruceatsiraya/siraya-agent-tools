@@ -55,7 +55,7 @@ function publicHttps(url:URL) {
     /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/i.test(url.hostname) &&
     !/\.(?:local|localhost|internal|test|invalid|example|onion|home|lan|arpa)$/i.test(url.hostname);
 }
-function siteDomain(host:string) {
+export function siteDomain(host:string) {
   return host.replace(/^(?:www|docs|developers|developer|api|platform)\./,"");
 }
 function onDomain(url:URL,domain:string) {
@@ -64,7 +64,7 @@ function onDomain(url:URL,domain:string) {
 function decode(value:string) {
   return value.replace(/&amp;|&#38;/g,"&").replace(/&quot;/g,'"');
 }
-function siteLinks(content:string,base:string,domain:string) {
+export function siteLinks(content:string,base:string,domain:string) {
   return [...new Set([...content.matchAll(/(?:href\s*=\s*["']([^"'<> ]+)|\]\(([^)\s]+)\)|<loc>\s*([^<]+?)\s*<\/loc>)/gi)].flatMap(match=>{
     try{
       const url=new URL(decode(match[1]??match[2]??match[3]),base);
@@ -94,7 +94,7 @@ async function verifyPublicDns(host:string) {
     throw Error("Website must resolve to public addresses");
   }
 }
-function reader(domain:string) {
+export function reader(domain:string) {
   const verified=new Map<string,Promise<void>>();
   return async function read(address:string) {
     let url=new URL(address);
@@ -156,8 +156,8 @@ function brandMatches(name:string,domain:string) {
   const label=domain.split(".")[0].replace(/-/g,"");
   return brand.length>=3 && (label.startsWith(brand)||label.startsWith(brand.replace(/ai$/,""))&&brand.length>=5);
 }
-async function searchOrigins(name:string) {
-  const query=encodeURIComponent(name+" official AI developer API documentation");
+export async function publicSearchUrls(text:string) {
+  const query=encodeURIComponent(text);
   const endpoints=["https://www.bing.com/search?format=rss&q="+query,"https://html.duckduckgo.com/html/?q="+query];
   const responses=await Promise.allSettled(endpoints.map(async endpoint=>{
     const res=await fetch(endpoint,{signal:AbortSignal.timeout(7000),headers:{"user-agent":"Mozilla/5.0"}});
@@ -173,8 +173,12 @@ async function searchOrigins(name:string) {
       }catch{return null;}
     });
   }));
+  return responses.flatMap(result=>result.status==="fulfilled"?result.value:[]).filter((url):url is URL=>url!==null);
+}
+async function searchOrigins(name:string) {
+  const urls=await publicSearchUrls(name+" official AI developer API documentation");
   const brand=name.toLowerCase().replace(/[^a-z0-9]/g,"").replace(/ai$/,"");
-  return [...new Set(responses.flatMap(result=>result.status==="fulfilled"?result.value:[]).flatMap(url=>{
+  return [...new Set(urls.flatMap(url=>{
     if(!url||!publicHttps(url)||!brand)return [];
     const domain=siteDomain(url.hostname);
     const label=domain.split(".")[0].replace(/-/g,"");
