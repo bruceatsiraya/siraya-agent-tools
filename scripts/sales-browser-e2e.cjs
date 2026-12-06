@@ -69,14 +69,16 @@ async function main() {
     const product=await page('product');
     sqlite.exec("UPDATE admin_users SET can_manage_accounts = 1 WHERE username = 'product'");
     await product.goto(origin+'/admin/users');
-    const salesRole=product.locator('#account-roles form').filter({hasText:/^sales/}).locator('select');
-    await salesRole.selectOption('product');
-    await product.getByRole('button',{name:'Save role'}).last().click();
-    await product.getByText('Role saved for sales.').waitFor();
+    const salesRow=product.locator('#staff-rows tr').filter({has:product.getByRole('cell',{name:'sales',exact:true})});
+    const setRole=async role=>{
+      await salesRow.getByRole('button',{name:'Edit role'}).click();
+      await product.locator('#staff-form select[name=role]').selectOption(role);
+      await product.locator('#staff-confirm').click();
+      await product.locator('#staff-dialog').waitFor({state:'hidden'});
+    };
+    await setRole('product');
     assert.equal(sqlite.prepare("SELECT pricing_role FROM admin_users WHERE username = 'sales'").get().pricing_role,'product');
-    await salesRole.selectOption('sales');
-    await product.getByRole('button',{name:'Save role'}).last().click();
-    await product.waitForFunction(()=>document.querySelector('#account-roles form:last-child button').disabled);
+    await setRole('sales');
     assert.equal(sqlite.prepare("SELECT pricing_role FROM admin_users WHERE username = 'sales'").get().pricing_role,'sales');
     await product.goto(origin+'/sales');
     const row=(p,id)=>p.locator('#models tr').filter({has:p.locator('small',{hasText:id})});

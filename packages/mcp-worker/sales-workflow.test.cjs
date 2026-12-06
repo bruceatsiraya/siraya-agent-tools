@@ -18,6 +18,7 @@ test('migrated database enforces quote approval, immutable revisions and templat
   sqlite.exec(`INSERT INTO admin_users (username,password_hash,password_salt,created_at,updated_at)
     VALUES ('bruce','fixture','fixture','2026','2026')`);
   migrate('0011_super_admin.sql');
+  migrate('0012_staff_lifecycle.sql');
   const db = {
     prepare(sql) {
       const stmt=sqlite.prepare(sql); let args=[];

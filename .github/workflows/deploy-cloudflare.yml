@@ -53,6 +53,9 @@ jobs:
       - name: Verify model identities and sales pricing
         run: node --test packages/mcp-worker/*.test.cjs
 
+      - name: Verify isolated staff and model lifecycles
+        run: node scripts/model-release-e2e.cjs
+
       - name: Apply pending database migrations
         uses: cloudflare/wrangler-action@v3
         with:

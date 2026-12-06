@@ -22,7 +22,7 @@ import { officialPrices, syncOfficialPrices } from "./siraya-prices.js";
 import { salesRoute } from "./sales.js";
 import { correctModelIdentities } from "./model-corrections.js";
 import { renderModelCatalog } from "./catalog.js";
-import { authenticateAdmin, canManageAccounts, canManageModels, canManagePricing, canOperateModels, canManageResearchSettings, createStaffAccount, login, logout, manageAccountRoles, renderAdminPortal } from "./auth.js";
+import { authenticateAdmin, canManageAccounts, canManageModels, canManagePricing, canOperateModels, canManageResearchSettings, changeOwnPassword, createStaffAccount, getStaffActivity, login, logout, manageAccountRoles, manageStaffLifecycle, pruneStaffLoginEvents, renderAdminPortal, renderPasswordPage } from "./auth.js";
 import { existingModels, isPublished, latestReleases, modelReleaseRoute, visibleRows } from "./release.js";
 import { enrichPublicInfo } from "./public-info.js";
 import {
@@ -77,12 +77,21 @@ export default {
     }
     if (url.pathname === "/admin/auth/login" && request.method === "POST") return login(request, env);
     if (url.pathname === "/admin/auth/logout" && request.method === "POST") return logout(request, env);
+    if (url.pathname === "/admin/auth/password" && request.method === "POST") {
+      if (!isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
+      return changeOwnPassword(request, env);
+    }
+    if (url.pathname === "/admin/password" && request.method === "GET") {
+      const identity = await authenticateAdmin(request, env, true);
+      return identity?.method === "session" ? renderPasswordPage(identity) : Response.redirect(new URL("/admin", url), 302);
+    }
     if (url.pathname === "/admin/auth/me" && request.method === "GET") {
       const identity = await authenticateAdmin(request, env);
       return identity ? json({ authenticated: true, user: identity }) : json({ authenticated: false }, 401);
     }
     if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
-      const identity = await authenticateAdmin(request, env);
+      const identity = await authenticateAdmin(request, env, true);
+      if (identity?.must_change_password) return Response.redirect(new URL("/admin/password", url), 302);
       const analysisModel = canManageResearchSettings(identity) ? await getResearchModel(env) : undefined;
       return renderAdminPortal(identity, analysisModel);
     }
@@ -144,6 +153,7 @@ export default {
     } else {
       ctx.waitUntil(refreshAndResearch(env));
       ctx.waitUntil(syncOfficialPrices(env.SIRAYA_REGISTRY).catch(() => console.warn("Siraya price sync failed")));
+      ctx.waitUntil(pruneStaffLoginEvents(env.SIRAYA_METADATA));
     }
   }
 };
@@ -351,8 +361,14 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
   if (!identity) return json({ error: "unauthorized" }, 401);
   if (request.method !== "GET" && identity.method === "session" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
   try {
-    if (url.pathname === "/admin/accounts" && (request.method === "POST" || request.method === "PATCH")) {
+    if (url.pathname === "/admin/accounts" && ["GET", "POST", "PATCH"].includes(request.method)) {
       return await manageAccountRoles(request, env, identity);
+    }
+    if (url.pathname === "/admin/accounts/lifecycle" && request.method === "POST") {
+      return manageStaffLifecycle(request, env, identity);
+    }
+    if (url.pathname === "/admin/accounts/activity" && request.method === "GET") {
+      return getStaffActivity(request, env, identity);
     }
     if (url.pathname === "/admin/accounts/create" && request.method === "POST") {
       return createStaffAccount(request, env, identity);
