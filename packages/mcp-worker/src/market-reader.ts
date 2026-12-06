@@ -158,6 +158,31 @@ export function readAggregatorCatalogue(source:MarketSource,body:string,url:stri
   }
   return [...rows.values()];
 }
+export function readDocumentCatalogue(source:MarketSource,body:string,url:string):Offer[] {
+  const rows=new Map<string,Offer>();
+  function add(id:string,evidence:string){
+    if(!validModelId(id)||!(/[\/_.-]/.test(id)||/\d/.test(id)))return;
+    if(!rows.has(id.toLowerCase()))rows.set(id.toLowerCase(),offer(source,id,url,evidence.slice(0,400)));
+  }
+  for(const row of readPage(source,body,url))rows.set(row.id.toLowerCase(),row);
+  const content=body.replace(/\\+"/g,'"').replace(/&quot;|&#34;/g,'"');
+  for(const match of content.matchAll(/(?:["'](?:model_id|modelId|model_slug|modelSlug|model_version|modelVersion)["']\s*:\s*|data-model-(?:id|slug)\s*=\s*)["']([^"'<>]+)["']/gi)){
+    if(!/^(?:model[-_](?:id|name|version)|your[-_][\w.-]+)$/i.test(match[1]))add(match[1],match[0]);
+  }
+  for(const [header,...items] of documentedTables(body)){
+    const column=header?.findIndex(cell=>/^(?:model(?:\s+(?:id|identifier|name|version))?|api model id)$/i.test(cell))??-1;
+    if(column<0)continue;
+    for(const row of items){
+      const id=row[column]?.trim().replace(/^["'\x60]|["'\x60]$/g,"");
+      if(id)add(id,row.join(" | "));
+    }
+  }
+  for(const line of visibleText(body).split("\n")){
+    const id=line.match(/\b(?:api\s+)?model\s+(?:id|identifier|slug)\s*[:=]\s*["'\x60]?([\w./:-]+)/i)?.[1];
+    if(id)add(id,line);
+  }
+  return [...rows.values()];
+}
 function validModelId(id:string) {
   return id.length<=200&&/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)*$/i.test(id);
 }
@@ -359,7 +384,8 @@ export async function collect(source: MarketSource) {
   }
   else {
     page = await (source.read??getPage)(source.page);
-    offers = source.catalogueFormat==="json"?readAggregatorCatalogue(source,page.body,page.url):readPage(source,page.body,page.url);
+    offers = source.catalogueFormat==="json"?readAggregatorCatalogue(source,page.body,page.url):
+      source.catalogueFormat==="document"?readDocumentCatalogue(source,page.body,page.url):readPage(source,page.body,page.url);
   }
   if (!offers.length) throw Error("No model entries found");
   const vendorDocs:Record<string,string[]> = {

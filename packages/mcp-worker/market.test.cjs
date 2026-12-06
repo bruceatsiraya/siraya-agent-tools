@@ -208,3 +208,13 @@ test('self-service aggregator discovery stores rates and maps only supported ori
     global.fetch=fetchBefore;
   }
 });
+
+test('reads explicitly published model IDs when the catalogue is an official document',()=>{
+  const {readDocumentCatalogue}=load('packages/mcp-worker/src/market-reader.ts');
+  const source={id:'aggregator-domain-sample.ai',name:'Sample',aggregator:true};
+  const body='<table><tr><th>Model ID</th><th>Price</th></tr><tr><td>nova-2</td><td>$0.03</td></tr></table>'+
+    '<pre>{"model_id":"vendor/pixel-3","modelId":"your-model-id"}</pre><p>Model identifier: video-v2</p>';
+  const offers=readDocumentCatalogue(source,body,'https://sample.ai/pricing');
+  assert.deepEqual(offers.map(row=>row.id),['vendor/pixel-3','nova-2','video-v2']);
+  assert.equal(offers.find(row=>row.id==='nova-2').evidence,'nova-2 | $0.03');
+});

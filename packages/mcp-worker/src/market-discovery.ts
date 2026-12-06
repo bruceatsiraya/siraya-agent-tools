@@ -1,13 +1,13 @@
 import { callAi } from "./ai-usage.js";
-import {readPage,readAggregatorCatalogue,visibleText} from "./market-reader.js";
+import {readPage,readAggregatorCatalogue,readDocumentCatalogue,visibleText} from "./market-reader.js";
 import {marketSources,isAggregatorSource,type MarketSource} from "./market-sources.js";
 
-type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string;documentedIds?:boolean;domain?:string;aggregator?:boolean;catalogueFormat?:"json"};
+type Definition={id:string;name:string;page:string;pricing:string;docs:string;api?:string;documentedIds?:boolean;domain?:string;aggregator?:boolean;catalogueFormat?:"json"|"document"};
 const modelLinks=/\/(?:models?|model-library)\/([a-z0-9][a-z0-9._-]*\d[a-z0-9._-]*)\/?$/i;
-const aggregatorLinks=/\/(?:models?|model-library)\/([a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*)\/?$/i;
+const aggregatorLinks=/\/(?:models?|model-library)\/([a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*|[a-z0-9][\w.:-]*\d[\w.:-]*)\/?$/i;
 const documentedIds=/\b(?:[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*_v\d+(?:_\d+)*|v\d+(?:\.\d+)+-\d{8})\b/g;
 const docsPath=/\b(?:docs?|developers?|documentation|api-reference|openapi|llms\.txt)\b/i;
-const cataloguePath=/(?:^|[/_-])(?:models?|model-(?:list|library|catalog|catalogue|overview|reference)|changelog|release-notes)(?:[/.?#_-]|$)/i;
+const cataloguePath=/(?:^|[/_-])(?:models?|model-(?:list|library|catalog|catalogue|overview|reference)|changelog|release-notes|playground|model-market|model-hub|marketplace)(?:[/.?#_-]|$)/i;
 const pricingPath=/(?:^|[/_-])(?:pricing|credits|pay-as-you-go)(?:[/.?#_-]|$)/i;
 
 function marketSource(definition:Definition):MarketSource {
@@ -205,6 +205,11 @@ async function inspect(origin:string,provider:Provider|undefined,aggregator:bool
     throw first.status==="rejected"?first.reason:Error("Official website could not be read");
   }
   const paths=new Set(homes.flatMap(page=>siteLinks(page.body,page.url,domain)));
+  if(aggregator){
+    for(const page of homes){
+      for(const route of ["/models","/docs","/llms.txt"])paths.add(new URL(route,page.url).href);
+    }
+  }
   const support=[...paths].filter(address=>docsPath.test(new URL(address).hostname+new URL(address).pathname))
     .sort((a,b)=>new URL(a).pathname.length-new URL(b).pathname.length).slice(0,6);
   const homeOrigin=new URL(home.url).origin;
@@ -241,15 +246,19 @@ async function inspect(origin:string,provider:Provider|undefined,aggregator:bool
     if(offers.length&&(price||offers.some(offer=>offer.rate)))return definition;
   }
   if(!price)throw Error("Official website found at "+homeOrigin+"; pricing page or catalogue prices could not be verified");
-  for(const page of [...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,...homes]){
+  for(const page of [...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,...(aggregator?[price]:[]),...homes]){
     if(/\/(?:sitemap\.xml|llms\.txt)$/.test(new URL(page.url).pathname))continue;
     const definition:Definition={...identity,page:page.url,pricing:price.url,docs:docs??page.url,domain,aggregator};
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
-    if(aggregator)continue;
+    if(aggregator){
+      definition.catalogueFormat="document";
+      if(readDocumentCatalogue(marketSource(definition),page.body,page.url).length)return definition;
+      continue;
+    }
     definition.documentedIds=true;
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
   }
-  throw Error("Official website found at "+homeOrigin+"; catalogue has no readable model identifiers");
+  throw Error("Official website found at "+homeOrigin+"; catalogue has no readable model identifiers across "+(pages.filter(result=>result.status==="fulfilled").length+docPages.length)+" readable catalogue/documentation responses");
 }
 function readAggregatorCatalogueIfJson(definition:Definition,page:{body:string;url:string}) {
   if(!/^\s*[\[{]/.test(page.body))return [];
