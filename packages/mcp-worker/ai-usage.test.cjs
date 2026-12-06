@@ -85,6 +85,8 @@ test("Admin controls model overrides and sees JSON, streaming, and failed calls"
   const page = await call("/admin/ai?feature=chat", {headers: admin});
   assert.equal(page.headers.get("cache-control"), "no-store");
   const html = await page.text();
+  assert.match(html, /<body class="site-app">/);
+  assert.match(html, /class="table-scroll ai-log"/);
   assert.match(html, /Inference calls/);
   assert.match(html, /stream-test/);
   assert.doesNotMatch(html, /http_error|private prompt|agent-fixture/);
