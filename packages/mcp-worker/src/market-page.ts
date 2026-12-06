@@ -470,11 +470,12 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   }
   if(params.get("tab")==="classification"){
     const progress=await marketClassificationProgress(db);
-    const rows=(await db.prepare("SELECT source,model_id,result FROM market_classification_backfill ORDER BY source,model_id").all<{source:string;model_id:string;result:string}>()).results;
+    const rows=(await db.prepare("SELECT b.source,b.model_id,b.result,json_extract(o.payload,'$.upstreamCandidates') candidates FROM market_classification_backfill b LEFT JOIN market_offers o ON o.source=b.source AND o.id=b.model_id ORDER BY b.source,b.model_id").all<{source:string;model_id:string;result:string;candidates:string|null}>()).results;
     const names=new Map((await sourcesFor(db)).map(source=>[source.id,source.name]));
     return layout("<h2>Classification results</h2><p>"+progress.total+" submitted · "+progress.pending+" pending · "+
-      progress.classified+" classified</p>"+table(["Source","Model","Outcome"],rows.map(row=>[
-        esc(names.get(row.source)??row.source),esc(row.model_id),esc(row.result||"Pending")
+      progress.classified+" classified</p>"+table(["Source","Model","Outcome","Aggregator ID evidence"],rows.map(row=>[
+        esc(names.get(row.source)??row.source),esc(row.model_id),esc(row.result||"Pending"),
+        ((row.candidates?JSON.parse(row.candidates):[]) as {id:string;url:string}[]).map(candidate=>link(candidate.url,candidate.id)).join("<br>")
       ])));
   }
   if(params.get("tab")==="sources")return sourcesPage(env,write);

@@ -1,5 +1,5 @@
-import {publicSearchUrls,reader,siteDomain} from "./market-discovery.js";
-import {collect,documentedTables,getPage,identity,type Offer,type UpstreamModelCandidate} from "./market-reader.js";
+import {publicSearchUrls,reader,siteDomain,siteLinks} from "./market-discovery.js";
+import {collect,documentedTables,identity,type Offer,type UpstreamModelCandidate} from "./market-reader.js";
 import type {MarketEnv} from "./market-scan.js";
 import type {MarketSource} from "./market-sources.js";
 
@@ -27,18 +27,28 @@ export async function resolveCatalogueAliases(env:MarketEnv,source:MarketSource,
   }
   const unresolved=offers.filter(offer=>!offer.upstreamCandidates?.length);
   if(unresolved.length&&(source.id==="aws"||source.id==="azure"||source.aggregator&&source.catalogueFormat!=="json")){
-    const tableKey="market:upstream-table:v1:"+source.id;
+    const tableKey="market:upstream-table:v2:"+source.id;
     const stored=await env.SIRAYA_REGISTRY.get(tableKey);
     const listed=new Map<string,UpstreamModelCandidate[]>(stored?JSON.parse(stored):[]);
     if(!stored){
-    const where=new URL(source.docs).hostname;
-    const read=source.read??getPage;
     const addresses=[source.docs,source.pricing,source.page].filter(url=>!/\.(?:json|ya?ml)$/i.test(new URL(url).pathname));
-    const found=await publicSearchUrls("site:"+where+" "+source.name+" supported models model ID model provider catalogue");
-    const trusted=new Set([source.docs,source.page,source.pricing].map(url=>new URL(url).origin));
-    const selected=found.filter(url=>url.protocol==="https:"&&trusted.has(url.origin)&&!url.username&&!url.password&&
-      /models?|catalog|supported/i.test(url.pathname)).slice(0,3);
-    const pages=await Promise.allSettled([...new Set([...addresses,...selected.map(url=>url.href)])].slice(0,5).map(read));
+    const domains=[...new Set(addresses.map(address=>siteDomain(new URL(address).hostname)))];
+    const scoped=new Map(domains.map(domain=>[domain,reader(domain)]));
+    const trusted=(url:URL)=>url.protocol==="https:"&&!url.port&&!url.username&&!url.password&&
+      domains.some(domain=>url.hostname===domain||url.hostname.endsWith("."+domain));
+    const read=(url:string)=>{
+      const host=new URL(url).hostname;
+      return scoped.get(domains.find(domain=>host===domain||host.endsWith("."+domain))!)!(url);
+    };
+    const [search,home]=await Promise.all([
+      Promise.all(domains.map(domain=>publicSearchUrls("site:"+domain+" "+source.name+" supported foundation models model ID"))),
+      Promise.allSettled(addresses.map(read))
+    ]);
+    const fromLinks=home.flatMap(result=>result.status==="fulfilled"?domains.flatMap(domain=>siteLinks(result.value.body,result.value.url,domain)):[]);
+    const selected=[...new Set([...search.flat().filter(trusted).map(url=>url.href),...fromLinks])]
+      .filter(url=>!addresses.includes(url)&&trusted(new URL(url))&&/models?|catalog|supported/i.test(new URL(url).pathname))
+      .sort((a,b)=>Number(/models?-supported|supported-models|model-catalog/i.test(b))-Number(/models?-supported|supported-models|model-catalog/i.test(a))).slice(0,8);
+    const pages=[...home,...await Promise.allSettled(selected.map(read))];
     for(const result of pages){
       if(result.status!=="fulfilled")continue;
       for(const [header,...rows] of documentedTables(result.value.body)){
