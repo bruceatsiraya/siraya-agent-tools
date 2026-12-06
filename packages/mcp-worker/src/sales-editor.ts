@@ -3,7 +3,7 @@ import { estimatePanel, estimateScript } from "./sales-estimate.js";
 import { type modelListRows } from './model-list.js';
 import { applyVendor, effectiveFactor, restoreDraft, validFactor, vendorChanges } from './sales-pricing.js';
 const html = (v: unknown) => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, username: string, floors:Record<string,number>={}, templates:{id:number;name:string;version:number;items_json:string}[]=[], product=false, canQuote=!product): string {
+export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, username: string, floors:Record<string,number>={}, templates:{id:number;name:string;version:number;items_json:string;description:string}[]=[], product=false, canQuote=!product): string {
   const models=rows.map(r=>({id:String(r.cells[3]),vendor:String(r.cells[1]),family:r.modelFamily,name:String(r.cells[2]),category:String(r.cells[5]),officialPrice:r.officialPrice,floor:floors[String(r.cells[3])]??(typeof r.cells[4]==='number'?r.cells[4]:1),base:typeof r.cells[4]==='number'?r.cells[4]:1}));
   const options=(items:string[])=>[...new Set(items)].sort().map(s=>`<option value="${html(s)}">${html(s)}</option>`).join('');
   return `<div id="sales-workbench" data-owner="${html(username)}"><div class="sales-heading"><h1>Pricing management</h1>${product ? '<a href="/model-list?manage=1">Manage catalog specifications</a>' : ""}<span id="draft-status" role="status">Drafts are stored in this browser only</span></div>
@@ -23,11 +23,13 @@ export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, use
     <div class="pricing-actions">
       <select id="template" aria-label="Pricing template"><option value="">Choose a pricing template</option><option value="catalog">Platform defaults (all models)</option><option value="vendor">Defaults for selected model families</option>${templates.map(t=>`<option value="${t.id}">${html(t.name)} · v${t.version}</option>`).join('')}</select>
       <button id="use-template" type="button">Preview template</button>
+      <span id="template-description"></span>
       ${product?`<button id="save-template" type="button">Save selected prices as template</button><button id="retire-template" type="button">Retire template</button>`:''}
     </div>
     ${product?`<div class="pricing-actions">
       <label>Effective at (local time)<input type="datetime-local" id="policy-effective-at"></label>
       <button id="set-floor" type="button">Propose sales floors</button>
+      <button id="set-default" type="button">Propose sales defaults</button>
       <button id="set-public-price" type="button">Propose public pricing factors</button>
     </div>`:''}
   </details>
@@ -197,8 +199,13 @@ async function post(path,body){
   const data=await response.json();if(!response.ok)throw Error(data.error);return data;
 }
 function action(button,fn){if(button)button.onclick=async()=>{button.disabled=true;try{await fn()}catch(e){notify(e.message)}finally{button.disabled=false}}}
-action($('#save-template'),async()=>{const name=prompt('Template name (reusing a name creates a new version)');if(!name)return;await post('/sales/templates',{name,items:picked()});location.reload()});
-for(const [id,path,title] of [['set-floor','floors','sales floors'],['set-public-price','public-prices','public pricing factors']]){
+$('#template').onchange=()=>{$('#template-description').textContent=templates.find(t=>String(t.id)===$('#template').value)?.description??''};
+action($('#save-template'),async()=>{
+  const name=prompt('Template name (reusing a name creates a new version)');if(!name)return;
+  const description=prompt('Template audience or description (optional)');if(description===null)return;
+  await post('/sales/templates',{name,description,items:picked()});location.reload();
+});
+for(const [id,path,title] of [['set-floor','floors','sales floors'],['set-default','defaults','sales defaults'],['set-public-price','public-prices','public pricing factors']]){
   action($('#'+id),async()=>{const items=picked();if(!preview(items,'Propose '+title))return;
     const effective=$('#policy-effective-at').value;
     await post('/sales/'+path,{items,effectiveAt:effective?new Date(effective).toISOString():undefined});location.reload();
@@ -206,6 +213,12 @@ for(const [id,path,title] of [['set-floor','floors','sales floors'],['set-public
 }
 action($('#retire-template'),async()=>{const id=Number($('#template').value);if(!id)return notify('Choose a pricing template');if(confirm('Retire template?')){await post('/sales/retire',{id});location.reload()}});
 document.querySelectorAll('[data-approve]').forEach(b=>action(b,async()=>{await post('/sales/quotes/'+b.dataset.approve+'/approve',{});location.reload()}));
+document.querySelectorAll('[data-contract]').forEach(b=>action(b,async()=>{
+  const summary=b.dataset.summary+(Number(b.dataset.modelCount)>5?'\\n… '+b.dataset.modelCount+' models total':'');
+  if(!confirm('Create a contract record using '+b.dataset.label+'?\\n\\n'+summary))return;
+  const data=await post('/sales/quotes/'+b.dataset.contract+'/contract',{});
+  location.assign(data.url);
+}));
 document.querySelectorAll('[data-return]').forEach(b=>action(b,async()=>{const note=prompt('Reason for returning this quote');if(!note?.trim())return;await post('/sales/quotes/'+b.dataset.return+'/return',{note});location.reload()}));
 for(const verb of ['approve','return']){
   document.querySelectorAll('[data-policy-'+verb+']').forEach(b=>action(b,async()=>{
@@ -216,9 +229,11 @@ for(const verb of ['approve','return']){
 }
 document.querySelectorAll('[data-revise]').forEach(b=>action(b,async()=>{
   const r=await fetch('/sales/quotes/'+b.dataset.revise+'/revise'),q=await r.json();if(!r.ok)throw Error(q.error);
-  if(q.items.some(c=>!byId.has(c.id)))throw Error('This quote includes unavailable models. Create a new quote.');
+  const unavailable=q.items.filter(c=>!byId.has(c.id));
+  if(unavailable.length && !confirm('These models are unavailable and will be omitted: '+unavailable.map(c=>c.id).join(', ')+'. Load the remaining prices?'))return;
   checkpoint();state={...empty(),customer:q.customer,days:q.days,note:q.note,parentId:b.dataset.revise,templateId:q.templateId};
   for(const c of q.items)state.models[c.id]={selected:true,override:c.factor};
+  $('#discount-reason').value=q.discountReason??'';
   renderFields();render();persist();window.scrollTo(0,0);notify('Revision draft loaded');
 }));
 $('#form').onsubmit=async event=>{
@@ -255,6 +270,23 @@ $('#form').onsubmit=async event=>{
     submit.disabled=false;
   }
 };
+if(!$('#create').disabled){
+  const save=document.createElement('button');
+  save.type='button';
+  save.textContent='Save to quote history';
+  $('#create').before(save);
+  action(save,async()=>{
+    if(!$('#form').reportValidity())return;
+    fields();
+    const data=await post('/sales/quotes',{
+      parentId:state.parentId,templateId:state.templateId,customer:state.customer,days:state.days,
+      note:state.note,discountReason:$('#discount-reason').value,items:picked(),draft:true
+    });
+    state.parentId=data.id;
+    persist();
+    location.assign('/sales?status=draft');
+  });
+}
 $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#link').value);notifyQuote('Link copied')}catch{$('#link').select();notifyQuote('Please copy the selected link')}};
 document.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const r=await fetch('/sales/quotes/'+b.dataset.revoke,{method:'DELETE'});if(!r.ok)throw Error('Could not revoke quote');location.reload()}catch(e){notify(e.message);b.disabled=false}});
 })();`;

@@ -10,7 +10,7 @@ function setup(identity = null, quote = null) {
   new Function('require', 'exports', code)(name => name.includes('auth') ? {
     authenticateAdmin: async () => identity && {pricing_role:'sales',...identity}
   } : name.includes('release') ? {
-    priceSettings: async () => ({floor: new Map([['model-id', 0.7]])})
+    priceSettings: async () => ({floor: new Map([['model-id', 0.7]]), salesDefault: new Map()})
   } : { headers: ['Model', 'Factor'], correctQuoteIdentity: cells=>cells }, exports);
   const writes = [];
   const env = { SIRAYA_METADATA: { prepare(sql) { return {
@@ -54,5 +54,6 @@ test('authenticated creation persists customer and emits an unguessable URL', as
   const res = await s.salesRoute(new Request('https://example.com/sales/quotes',{method:'POST',headers:{origin:'https://example.com'},body:JSON.stringify(body)}),s.env,async()=>rows);
   assert.equal(res.status,201); const {url} = await res.json();
   assert.match(url,/\/quote\/[a-f0-9]{48}$/);
-  assert.equal(s.writes[0].args[1],'客戶'); assert.equal(JSON.parse(s.writes[0].args[6])[0][4],0.8);
+  const insert = s.writes.find(write => write.sql.startsWith('INSERT INTO sales_quotes'));
+  assert.equal(insert.args[1],'客戶'); assert.equal(JSON.parse(insert.args[7])[0][4],0.8);
 });

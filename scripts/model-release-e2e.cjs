@@ -75,7 +75,7 @@ async function main() {
     const migrationDir = path.join(directory, 'migrations');
     for (const file of readdirSync(migrationDir).filter(name => name.endsWith('.sql')).sort()) {
       if (file === '0011_super_admin.sql') {
-        for (const [username, role] of [['bruce', 'product'], ['reviewer', 'product'], ['engineering', 'technical'], ['sales', 'sales']]) {
+        for (const [username, role] of [['bruce', 'product'], ['reviewer', 'product'], ['engineering', 'technical'], ['sales', 'sales'], ['other-sales', 'sales']]) {
           sqlite.prepare(`INSERT INTO admin_users
             (username,password_hash,password_salt,password_iterations,pricing_role,staff_role,created_at,updated_at)
             VALUES (?,?,?,?,?,?,datetime('now'),datetime('now'))`)
@@ -102,6 +102,7 @@ async function main() {
     const reviewer = await login('reviewer');
     const tech = await login('engineering');
     const sales = await login('sales');
+    const otherSales = await login('other-sales');
     const profile = await call('GET', '/admin/auth/me', 200, { cookie: bruce });
     assert.equal(JSON.parse(profile.body).user.pricing_role, 'superadmin');
 
@@ -128,16 +129,37 @@ async function main() {
       discountReason: 'Internal usage forecast', items: [{ id: model, factor: 0.75 }] };
     const pending = await call('POST', '/sales/quotes', 202, { cookie: sales, data: draft });
     const { id } = JSON.parse(pending.body);
+    sqlite.prepare("UPDATE sales_quotes SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(id);
+    await call('GET', '/sales/quotes/' + id + '/revise', 404, { cookie: otherSales });
+    await call('DELETE', '/sales/quotes/' + id, 404, { cookie: otherSales });
+    assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: otherSales })).body, /Isolated test customer/);
+    assert.match((await call('GET', '/sales?status=pending', 200, { cookie: reviewer })).body, /Isolated test customer/);
     await call('GET', '/quote/' + id, 404);
     await call('POST', '/sales/quotes/' + id + '/approve', 403, { cookie: sales, data: {} });
     await call('POST', '/sales/quotes/' + id + '/approve', 200, { cookie: bruce, data: {} });
+    const issued = sqlite.prepare('SELECT issued_at,expires_at FROM sales_quotes WHERE id=?').get(id);
+    assert.equal(Date.parse(issued.expires_at) - Date.parse(issued.issued_at), 86400000);
     const formal = await call('GET', '/quote/' + id, 200);
     assert.match(formal.body, /Isolated test customer/);
     assert.match(formal.body, /gpt-4o-isolated-release-fixture/);
     assert.match(formal.body, />0.75</);
     assert.doesNotMatch(formal.body, /Internal usage forecast/);
+    const contractPath = '/sales/quotes/' + id + '/contract';
+    await call('POST', contractPath, 404, { cookie: otherSales, data: {} });
+    await call('POST', contractPath, 200, { cookie: sales, data: {} });
+    await call('POST', contractPath, 200, { cookie: sales, data: {} });
+    const revision = { ...draft, parentId: id, items: [{ id: model, factor: 0.9 }] };
+    await call('POST', '/sales/quotes', 400, { cookie: otherSales, data: revision });
+    await call('POST', '/sales/quotes', 201, { cookie: bruce, data: revision });
+    await call('POST', '/sales/quotes', 201, { cookie: sales, data: revision });
+    const revisions = sqlite.prepare('SELECT version,owner FROM sales_quotes WHERE parent_id=? ORDER BY version').all(id);
+    assert.deepEqual(revisions.map(row=>[row.version,row.owner]), [[2,'sales'],[3,'sales']]);
+    const savedDraft = await call('POST', '/sales/quotes', 201, { cookie: sales, data: {...revision,draft:true} });
+    await call('GET', '/quote/' + JSON.parse(savedDraft.body).id, 404);
+    assert.match((await call('GET', '/sales?q=Isolated&status=draft', 200, { cookie: sales })).body, /Isolated test customer/);
     await call('DELETE', '/sales/quotes/' + id, 200, { cookie: sales });
     await call('GET', '/quote/' + id, 404);
+    assert.match((await call('GET', contractPath, 200, { cookie: sales })).body, />0.75</);
     await release(bruce, 'retired', 'published', 200);
     assert.deepEqual(await indexed(), [baseline.id]);
     console.log('PASS: Sales requested a discount, Bruce approved it, and the anonymous customer link worked until revoked.');

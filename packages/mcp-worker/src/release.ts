@@ -5,7 +5,7 @@ import type { modelListRows } from "./model-list.js";
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
 type ReleaseStatus = "verified" | "published" | "paused" | "retired";
 type Release = { model_id: string; status: ReleaseStatus };
-type PriceItem = { id: string; factor: number; kind: "floor" | "public" };
+type PriceItem = { id: string; factor: number; kind: "floor" | "public" | "default" };
 type Policy = {
   id: number; items_json: string; effective_at: string; created_by: string;
   status: string; reviewed_by: string | null; review_note: string | null;
@@ -42,12 +42,13 @@ export async function priceSettings(db: D1Database) {
     .bind(new Date().toISOString()).all<Policy>();
   const floor = new Map(floors.map(item => [item.model_id, item.factor]));
   const publicPrice = new Map<string, number>();
+  const salesDefault = new Map<string, number>();
   for (const policy of policies) {
     for (const item of JSON.parse(policy.items_json) as PriceItem[]) {
-      (item.kind === "public" ? publicPrice : floor).set(item.id, item.factor);
+      (item.kind === "public" ? publicPrice : item.kind === "default" ? salesDefault : floor).set(item.id, item.factor);
     }
   }
-  return { floor, publicPrice };
+  return { floor, publicPrice, salesDefault };
 }
 
 export async function visibleRows(db: D1Database, rows: Rows, includePrivate = false): Promise<Rows> {

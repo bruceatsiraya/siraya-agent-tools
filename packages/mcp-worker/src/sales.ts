@@ -5,7 +5,8 @@ import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
 import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
-interface Quote { version:number; status:string; created_by:string; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
+interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
+const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'content-type':'application/json','cache-control':'no-store'}});
 export function validateQuote(input: unknown, rows: Rows) {
@@ -27,7 +28,7 @@ function pricingSnapshot(cells: Cell[][], rows: Rows, limits: Record<string, num
   }));
 }
 
-export async function salesRoute(request: Request, env: AuthEnv, loadRows: (includePrivate?: boolean) => Promise<Rows>): Promise<Response> {
+export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows: (includePrivate?: boolean) => Promise<Rows>): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname.startsWith('/quote/')) {
     if (request.method !== 'GET') return json({error:'method_not_allowed'},405);
@@ -36,7 +37,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
     const q = await env.SIRAYA_METADATA.prepare('SELECT * FROM sales_quotes WHERE id = ?').bind(id).first<Quote>();
     if (!q || (q.status && q.status !== "issued") || q.revoked || q.expires_at <= new Date().toISOString()) return page('Quote unavailable','<p>This quote has expired, been revoked, or does not exist. Contact your sales representative.</p>',404);
     const cells = (JSON.parse(q.rows_json) as Cell[][]).map(correctQuoteIdentity);
-    return page(q.customer+' — Customer quote', `<div class="tag">Your model proposal</div><h1 data-no-translate>${esc(q.customer)}</h1><p>v${q.version ?? 1} · Quoted ${esc(q.created_at.slice(0,10))} · Valid until ${esc(q.expires_at.slice(0,10))} UTC</p><section><h2>Your model quote</h2><p>A factor of 0.8 means 80% of list price. The billing basis is subject to mutual agreement.</p>${table(headers,cells)}</section>${q.note ? `<section><h2>Quote notes</h2><p data-no-translate style="white-space:pre-wrap">${esc(q.note)}</p></section>` : ''}<button onclick="window.print()">Print / Save as PDF</button><p>Anyone with this link can view the quote. Keep it private.</p>`);
+    return page(q.customer+' — Customer quote', `<div class="tag">Your model proposal</div><h1 data-no-translate>${esc(q.customer)}</h1><p>v${q.version ?? 1} · Quoted ${esc((q.issued_at ?? q.created_at).slice(0,10))} · Valid until ${esc(q.expires_at.slice(0,10))} UTC</p><section><h2>Your model quote</h2><p>A factor of 0.8 means 80% of list price. The billing basis is subject to mutual agreement.</p>${table(headers,cells)}</section>${q.note ? `<section><h2>Quote notes</h2><p data-no-translate style="white-space:pre-wrap">${esc(q.note)}</p></section>` : ''}<button onclick="window.print()">Print / Save as PDF</button><p>Anyone with this link can view the quote. Keep it private.</p>`);
   }
   const identity = await authenticateAdmin(request, env);
   if (!identity) return request.method === 'GET' && url.pathname === '/sales' ? Response.redirect(url.origin+'/admin',302) : json({error:'unauthorized'},401);
@@ -45,8 +46,20 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
   const superAdmin = identity.pricing_role === 'superadmin';
   const product = identity.pricing_role === 'product' || superAdmin;
   const canQuote = identity.pricing_role === 'sales' || superAdmin;
-  if (!product && !canQuote) return json({error:'sales_or_pm_required'},403);
-  const floors=async()=>Object.fromEntries((await priceSettings(db)).floor);
+  const canViewAll = product || identity.can_manage_accounts === 1;
+  if (!canViewAll && !canQuote) return json({error:'sales_or_pm_required'},403);
+  const settings = priceSettings(db);
+  const floors = async () => Object.fromEntries((await settings).floor);
+  const loadRows = async (includePrivate = false) => {
+    const [rows, { salesDefault }] = await Promise.all([loadCatalogRows(includePrivate), settings]);
+    return rows.map(row => {
+      const factor = salesDefault.get(String(row.cells[3]));
+      if (factor === undefined) return row;
+      const cells = [...row.cells];
+      cells[4] = factor;
+      return {...row,cells};
+    });
+  };
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
     if (!product || identity.method !== 'session') return json({error:'PM account required'},403);
@@ -57,10 +70,10 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
     const result = await reviewPricePolicy(db, policyReview[1], identity.username, approved ? 'approved' : 'returned', note);
     return result.meta.changes ? json({ok:true}) : json({error:'Review requires another PM and a pending proposal'},409);
   }
-  if(request.method==='POST' && ['/sales/templates','/sales/floors','/sales/public-prices','/sales/retire'].includes(url.pathname)){
+  if(request.method==='POST' && ['/sales/templates','/sales/floors','/sales/defaults','/sales/public-prices','/sales/retire'].includes(url.pathname)){
     if(!product) return json({error:'PM approval access required'},403);
     try{
-      const body=await request.json() as {name:string;items:unknown;id:number;effectiveAt?: string};
+      const body=await request.json() as {name:string;description?:string;items:unknown;id:number;effectiveAt?: string};
       if(url.pathname==='/sales/retire') await db.prepare('UPDATE sales_templates SET retired=1 WHERE id=?').bind(body.id).run();
       else {
         const rows=await loadRows(url.pathname !== '/sales/templates');
@@ -68,9 +81,11 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
         if(url.pathname==='/sales/templates'){
           const name=body.name.trim();
           if(!name || name.length>100) throw Error('Enter a template name (up to 100 characters)');
-          await db.prepare('INSERT INTO sales_templates(name,version,items_json,author) SELECT ?,COALESCE(MAX(version),0)+1,?,? FROM sales_templates WHERE name=?').bind(name,JSON.stringify(items),identity.username,name).run();
+          const description = body.description?.trim() ?? '';
+          if (description.length > 500) throw Error('Use a template description of up to 500 characters.');
+          await db.prepare('INSERT INTO sales_templates(name,version,items_json,author,description) SELECT ?,COALESCE(MAX(version),0)+1,?,?,? FROM sales_templates WHERE name=?').bind(name,JSON.stringify(items),identity.username,description,name).run();
         }else{
-          const kind = url.pathname === '/sales/floors' ? 'floor' : 'public';
+          const kind = url.pathname === '/sales/floors' ? 'floor' : url.pathname === '/sales/defaults' ? 'default' : 'public';
           const effective = body.effectiveAt ? new Date(body.effectiveAt) : new Date();
           if (!Number.isFinite(effective.getTime()) || (body.effectiveAt && !body.effectiveAt.endsWith('Z'))) {
             throw Error('Enter an effective date as a UTC timestamp.');
@@ -84,12 +99,32 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
       return json({ok:true});
     }catch(e){return json({error:e instanceof Error?e.message:'Invalid settings'},400)}
   }
-  const action=url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})\/(approve|return|revise)$/);
+  const action=url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})\/(approve|return|revise|contract)$/);
   if(action){
     const q=await db.prepare('SELECT * FROM sales_quotes WHERE id=?').bind(action[1]).first<Quote>();
-    if(!q || (!product && q.created_by!==identity.username)) return json({error:'Quote not found'},404);
-    if(action[2]==='revise' && request.method==='GET' && canQuote) return json({customer:q.customer,note:q.note,days:Math.round((Date.parse(q.expires_at)-Date.parse(q.created_at))/86400000),items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id});
+    if(!q || (!canViewAll && q.owner!==identity.username)) return json({error:'Quote not found'},404);
+    if(action[2]==='revise' && request.method==='GET' && canQuote && (superAdmin || q.owner===identity.username)) return json({customer:q.customer,note:q.note,days:q.validity_days,items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id,discountReason:q.discount_reason});
+    if (action[2] === 'contract') {
+      if (request.method === 'POST' && canQuote && (superAdmin || q.owner === identity.username)) {
+        const now = new Date().toISOString();
+        const result = await db.prepare(`INSERT INTO sales_contracts(quote_id,created_by,created_at,snapshot_json)
+          SELECT id,?,?,? FROM sales_quotes WHERE id=? AND status='issued' AND revoked=0 AND expires_at>?
+          ON CONFLICT(quote_id) DO NOTHING`).bind(identity.username,now,JSON.stringify(q),q.id,now).run();
+        if (!result.meta.changes && !await db.prepare('SELECT quote_id FROM sales_contracts WHERE quote_id=?').bind(q.id).first()) {
+          return json({error:'Select an active quote version.'},409);
+        }
+        return json({url:url.pathname});
+      }
+      if (request.method === 'GET') {
+        const contract = await db.prepare('SELECT * FROM sales_contracts WHERE quote_id=?').bind(q.id)
+          .first<{created_at:string;created_by:string;snapshot_json:string}>();
+        if (!contract) return json({error:'Contract record not found'},404);
+        const source = JSON.parse(contract.snapshot_json) as Quote;
+        return page('Contract record', `<h1>${esc(source.customer)}</h1><p>Quote v${source.version} · ${esc(source.id)}</p><p>Created ${esc(contract.created_at)} by ${esc(contract.created_by)}</p>${table(headers,JSON.parse(source.rows_json))}<p style="white-space:pre-wrap">${esc(source.note)}</p><button onclick="window.print()">Print / Save as PDF</button>`);
+      }
+    }
     if(action[2]==='return' && product && request.method==='POST'){
+      if (q.created_by === identity.username) return json({error:'A different account must review this quote'},403);
       const body = await request.json().catch(() => null) as {note?: unknown} | null;
       const note = typeof body?.note === 'string' ? body.note.trim() : '';
       if (!note || note.length > 2000) return json({error:'Enter a return reason up to 2000 characters'},400);
@@ -107,38 +142,64 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
         const row = available.get(cells[3]);
         return !row || (row.officialPrice ? priceSummary(row.officialPrice) : undefined) !== cells[headers.length];
       })) return json({error:'Model availability or billing changed. Return this version for revision.'},409);
-      const result=await db.prepare("UPDATE sales_quotes SET status='issued',approved_by=?,approved_at=? WHERE id=? AND status='pending' AND revoked=0 AND expires_at>?").bind(identity.username,now,q.id,now).run();
-      return result.meta.changes?json({ok:true}):json({error:'This version changed or expired'},409);
+      const result=await db.prepare("UPDATE sales_quotes SET status='issued',approved_by=?,approved_at=?,issued_at=?,expires_at=? WHERE id=? AND status='pending' AND revoked=0")
+        .bind(identity.username,now,now,expiresAfter(new Date(now),q.validity_days),q.id).run();
+      return result.meta.changes?json({ok:true}):json({error:'This version changed'},409);
     }
     return json({error:'PM approval access required'},403);
   }
   if (url.pathname === '/sales' && request.method === 'GET') {
     const pricingMode = product && (!canQuote || url.searchParams.get('mode') === 'pricing');
     const rows = await loadRows(pricingMode);
-    const saved = await db.prepare('SELECT * FROM sales_quotes WHERE (? OR created_by=?) ORDER BY created_at DESC LIMIT 100').bind(Number(product),identity.username).all<Quote>();
-    const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string}>()).results;
+    const search = (url.searchParams.get('q') ?? '').trim().slice(0,120);
+    const statusFilter = url.searchParams.get('status') ?? '';
+    const pageNumber = Math.min(1_000_000, Math.max(1, parseInt(url.searchParams.get('page') ?? '', 10) || 1));
+    const pageSize = 50;
+    const saved = await db.prepare(`SELECT q.*, t.name AS template_name, t.version AS template_version, c.quote_id AS contract_id
+      FROM sales_quotes q LEFT JOIN sales_templates t ON t.id=q.template_id LEFT JOIN sales_contracts c ON c.quote_id=q.id
+      WHERE (? OR q.owner=?) AND (instr(lower(q.customer),lower(?))>0 OR instr(lower(q.owner),lower(?))>0 OR instr(q.series_id,?)>0)
+      AND (?='' OR (q.status=? AND q.revoked=0) OR (?='revoked' AND q.revoked=1))
+      ORDER BY q.created_at DESC,q.id DESC LIMIT ? OFFSET ?`)
+      .bind(Number(canViewAll),identity.username,search,search,search,statusFilter,statusFilter,statusFilter,pageSize+1,(pageNumber-1)*pageSize)
+      .all<Quote & {template_name:string|null;template_version:number|null;contract_id:string|null}>();
+    const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string;description:string}>()).results;
     const policies = product ? await pricePolicyList(db) : [];
     const policyPanel = product ? `<section><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
       `<tr><td>#${policy.id} · ${esc(policy.created_by)}<details><summary>Proposed factors</summary><pre>${esc(JSON.stringify(JSON.parse(policy.items_json), null, 2))}</pre></details></td>
       <td>${esc(policy.effective_at)}</td><td>${esc(policy.status)} ${esc(policy.reviewed_by)} ${esc(policy.review_note)}</td>
       <td>${policy.status === 'pending' && policy.created_by !== identity.username ? `<button data-policy-approve="${policy.id}">Approve</button> <button data-policy-return="${policy.id}">Return</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>` : '';
-    const history = saved.results.map(q => {
-      const live = !q.revoked && q.expires_at > new Date().toISOString();
-      const status = q.revoked ? 'Revoked' : !live ? 'Expired' : ({pending:'Awaiting approval',returned:'Returned',issued:'Active'})[q.status] ?? q.status;
-      return `<tr><td data-no-translate>${esc(q.customer)} · v${q.version}</td><td>${esc(q.expires_at.slice(0,10))}</td><td>${esc(status)} ${esc(q.review_note)}</td><td>
-        ${canQuote ? `<button data-revise="${q.id}">Create revision</button>` : ''}
-        ${q.status === 'pending' ? `<details><summary>Review details</summary><p>${esc(q.discount_reason)}</p><p>${esc(q.note)}</p>${table(headers,JSON.parse(q.rows_json))}</details>
-        ${product && live ? `<button data-approve="${q.id}">Approve this version</button> <button data-return="${q.id}">Return</button>` : ''}` : ''}
+    const history = saved.results.slice(0,pageSize).map(q => {
+      const live = !q.revoked && q.status === 'issued' && q.expires_at > new Date().toISOString();
+      const canEdit = canQuote && !pricingMode && (superAdmin || q.owner===identity.username);
+      const status = q.revoked ? 'Revoked' : ({pending:'Awaiting approval',returned:'Returned',issued:live?'Active':'Expired',draft:'Draft'})[q.status] ?? q.status;
+      const cells = JSON.parse(q.rows_json) as Cell[][];
+      const submittedFloors = new Map((JSON.parse(q.pricing_snapshot ?? '[]') as [Cell,number,number][]).map(([id,,floor])=>[id,floor]));
+      const exceptions = cells.filter(c=>Number(c[4])===0 || Number(c[4])<(submittedFloors.get(c[3]) ?? 0));
+      return `<tr><td data-no-translate>${esc(q.customer)} · v${q.version}<br><a href="?q=${encodeURIComponent(q.series_id)}">All versions</a></td><td>${esc(q.owner)}</td>
+        <td>${q.template_name ? `${esc(q.template_name)} · v${q.template_version}` : '—'}</td><td>${esc(q.created_at.slice(0,10))}</td>
+        <td>${esc(q.issued_at ? q.expires_at.slice(0,10) : '—')}</td><td>${esc(status)} ${esc(q.review_note)}</td><td>
+        <details><summary>View saved prices</summary>${table(headers,JSON.parse(q.rows_json))}</details>
+        ${canEdit ? `<button data-revise="${q.id}">Create revision</button>` : ''}
+        ${q.status === 'pending' ? `<details><summary>Review details</summary><p>${esc(q.discount_reason)}</p><p>${esc(q.note)}</p>
+        <ul>${exceptions.map(c=>`<li>${esc(c[3])} · quoted ${esc(c[4])} · floor ${esc(submittedFloors.get(c[3]) ?? '—')}</li>`).join('')}</ul></details>
+        ${product && !q.revoked && q.created_by!==identity.username ? `<button data-approve="${q.id}">Approve this version</button> <button data-return="${q.id}">Return</button>` : ''}` : ''}
         ${live && q.status === 'issued' ? `<a href="/quote/${q.id}" target="_blank" rel="noopener">View</a>` : ''}
-        ${canQuote && !q.revoked ? `<button type="button" data-revoke="${q.id}">Revoke</button>` : ''}</td></tr>`;
+        ${q.contract_id ? `<a href="/sales/quotes/${q.id}/contract">View contract record</a>` : live && canEdit ? `<button data-contract="${q.id}" data-label="${esc(q.customer)} · v${q.version}" data-summary="${esc(cells.slice(0,5).map(c=>`${c[3]} · factor ${c[4]}`).join('\n'))}" data-model-count="${cells.length}">Use v${q.version} for contract</button>` : ''}
+        ${canEdit && !q.revoked ? `<button type="button" data-revoke="${q.id}">Revoke</button>` : ''}</td></tr>`;
     }).join('');
     const switchMode = superAdmin ? `<p><a href="${pricingMode ? '/sales' : '/sales?mode=pricing'}">${pricingMode ? 'Open quote workbench' : 'Open catalog pricing workbench'}</a></p>` : '';
+    const historyLink = (offset:number) => '?' + esc(new URLSearchParams({q:search,status:statusFilter,page:String(pageNumber+offset),mode:url.searchParams.get('mode') ?? ''}).toString());
     return page('Pricing management', `${switchMode}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
-      <details open><summary>Recent quotes</summary><section><div class="scroll"><table><thead><tr><th>Customer</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${history}</tbody></table></div></section></details><script>${salesEditorScript}</script>`);
+      <section><h2>Quote history</h2><form class="tools" method="get">
+      <input type="hidden" name="mode" value="${esc(url.searchParams.get('mode'))}"><input aria-label="Search quotes" name="q" value="${esc(search)}" placeholder="Customer, owner, or quote series">
+      <select name="status" aria-label="Quote status">${Object.entries({'':'All statuses',pending:'Awaiting approval',issued:'Issued',returned:'Returned',draft:'Draft',revoked:'Revoked'}).map(([value,label])=>`<option value="${value}" ${statusFilter===value?'selected':''}>${label}</option>`).join('')}</select><button>Filter</button>
+      ${product ? '<a href="?status=pending">PM review queue</a>' : ''}</form>
+      <div class="scroll"><table><thead><tr><th>Customer / version</th><th>Owner</th><th>Template</th><th>Created</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${history || '<tr><td colspan="7">No matching quotes</td></tr>'}</tbody></table></div>
+      <nav>${pageNumber>1?`<a href="${historyLink(-1)}">Previous</a>`:''} Page ${pageNumber} ${saved.results.length>pageSize?`<a href="${historyLink(1)}">Next</a>`:''}</nav></section><script>${salesEditorScript}</script>`);
   }
   if (url.pathname === '/sales/quotes' && request.method === 'POST') {
     if (!canQuote) return json({error:'Sales account required'},403);
-    let q,parent:Quote|null=null,templateId:number|null=null,pending=false;
+    let q,parent:Quote|null=null,templateId:number|null=null,pending=false,draft=false;
     let reason = '';
     let terms = '';
     try { const text = await request.text(); if(text.length>150000) throw new Error('Content is too long'); const input=JSON.parse(text), rows=await loadRows(); q=validateQuote(input,rows);
@@ -146,27 +207,32 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
       pending=q.cells.some(c=>Number(c[4])===0 || Number(c[4])<(limits[String(c[3])]??bases.get(String(c[3]))!));
       terms = pricingSnapshot(q.cells, rows, limits);
       reason = typeof input.discountReason === 'string' ? input.discountReason.trim() : '';
-      if (reason.length > 2000 || (pending && !reason)) throw Error('Enter an internal discount reason and estimated usage (up to 2000 characters).');
+      draft = input.draft === true;
+      if (reason.length > 2000 || (!draft && pending && !reason)) throw Error('Enter an internal discount reason and estimated usage (up to 2000 characters).');
       if(input.parentId){
         parent=await db.prepare('SELECT * FROM sales_quotes WHERE id=?').bind(input.parentId).first<Quote>();
-        if(!parent || (!product && parent.created_by!==identity.username) || parent.customer!==q.customer) throw Error('Revisions require the same customer and access to the original quote');
+        if(!parent || (!superAdmin && parent.owner!==identity.username) || parent.customer!==q.customer) throw Error('Revisions require the same customer and access to the original quote');
       }
       if(input.templateId!=null){
         const t=await db.prepare('SELECT id FROM sales_templates WHERE id=?').bind(input.templateId).first<{id:number}>();
         if(!t) throw Error('Template version not found'); templateId=t.id;
       } } catch(e) { return json({error:e instanceof Error ? e.message : 'Invalid quote'},400); }
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
-    const created = new Date(); const expires = new Date(created.getTime()+q.days*86400000);
-    try {
-      await db.prepare('INSERT INTO sales_quotes (id,customer,created_by,created_at,expires_at,note,rows_json,parent_id,version,status,template_id,discount_reason,pricing_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(id,q.customer,identity.username,created.toISOString(),expires.toISOString(),q.note,JSON.stringify(q.cells),parent?.id??null,(parent?.version??0)+1,pending?'pending':'issued',templateId,pending ? reason : null,terms).run();
-    }catch(e){if(parent && String(e).includes('UNIQUE')) return json({error:'A newer version exists. Revise the latest version.'},409);throw e}
+    const created = new Date();
+    const status = draft ? 'draft' : pending ? 'pending' : 'issued';
+    const seriesId = parent?.series_id ?? id;
+    await db.prepare(`INSERT INTO sales_quotes (id,customer,created_by,owner,created_at,expires_at,note,rows_json,parent_id,series_id,version,status,template_id,discount_reason,pricing_snapshot,validity_days,issued_at)
+      SELECT ?,?,?,?,?,?,?,?,?,?,COALESCE(MAX(version),0)+1,?,?,?,?,?,? FROM sales_quotes WHERE series_id=?`)
+      .bind(id,q.customer,identity.username,parent?.owner ?? identity.username,created.toISOString(),expiresAfter(created,q.days),q.note,JSON.stringify(q.cells),
+        parent?.id ?? null,seriesId,status,templateId,reason || null,terms,q.days,status==='issued'?created.toISOString():null,seriesId).run();
+    if(draft) return json({status,id},201);
     if(pending) return json({status:'pending',id},202);
     return json({url:url.origin+'/quote/'+id},201);
   }
   const match = url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})$/);
   if (match && request.method === 'DELETE') {
     if (!canQuote) return json({error:'Sales account required'},403);
-    const result = await db.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND (? OR created_by=?)').bind(match[1],Number(superAdmin),identity.username).run();
+    const result = await db.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND (? OR owner=?)').bind(match[1],Number(superAdmin),identity.username).run();
     return result.meta.changes ? json({ok:true}) : json({error:'Quote not found'},404);
   }
   return json({error:'not_found'},404);

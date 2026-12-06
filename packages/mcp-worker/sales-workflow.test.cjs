@@ -19,6 +19,7 @@ test('migrated database enforces quote approval, immutable revisions and templat
     VALUES ('bruce','fixture','fixture','2026','2026')`);
   migrate('0011_super_admin.sql');
   migrate('0012_staff_lifecycle.sql');
+  migrate('0017_quote_workflow.sql');
   const db = {
     prepare(sql) {
       const stmt=sqlite.prepare(sql); let args=[];
@@ -75,8 +76,16 @@ test('migrated database enforces quote approval, immutable revisions and templat
   assert.equal((await call('/sales/policies/1/approve',{})).status,409);
   username='pm-reviewer';
   assert.equal((await call('/sales/policies/1/approve',{})).status,200);
+  username='pm';
+  assert.equal((await call('/sales/defaults',{items:[{id:'model',factor:0.85}]})).status,202);
+  username='pm-reviewer';
+  assert.equal((await call('/sales/policies/2/approve',{})).status,200);
+  const settings = await release.priceSettings(db);
+  assert.equal(settings.salesDefault.get('model'),0.85);
+  assert.equal(settings.floor.get('model'),0.7);
+  assert.equal(settings.publicPrice.has('model'),false);
   for(const factor of [0.70,0.69]){
-    assert.equal((await call('/sales/templates',{name:'Partner',items:[{id:'model',factor}]})).status,200);
+    assert.equal((await call('/sales/templates',{name:'Partner',description:'Partner customers',items:[{id:'model',factor}]})).status,200);
   }
   assert.equal(sqlite.prepare('SELECT MAX(version) AS v FROM sales_templates').get().v,2);
   role='sales'; username='rep';
@@ -88,7 +97,10 @@ test('migrated database enforces quote approval, immutable revisions and templat
   const pending=await call('/sales/quotes',revision);
   assert.equal(pending.status,202);
   const {id}=await pending.json();
-  assert.equal((await call('/sales/quotes',revision)).status,409);
+  const sibling = await call('/sales/quotes',revision);
+  assert.equal(sibling.status,202);
+  const siblingId = (await sibling.json()).id;
+  assert.equal(sqlite.prepare('SELECT version FROM sales_quotes WHERE id=?').get(siblingId).version,3);
   assert.equal((await call('/quote/'+id)).status,404);
   assert.equal((await call('/sales/quotes/'+id+'/approve',{})).status,403);
   role='product'; username='pm';
