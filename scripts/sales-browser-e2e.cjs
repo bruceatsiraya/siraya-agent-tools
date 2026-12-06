@@ -32,7 +32,7 @@ async function main() {
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
       const request=new Request(origin+req.url,{method:req.method,headers:req.headers,body:chunks.length?Buffer.concat(chunks):undefined});
       const response=await worker.fetch(request,{SIRAYA_METADATA:db,SIRAYA_API_KEY:'fixture',SIRAYA_BASE_URL:origin+'/fixture',
-        SIRAYA_REGISTRY:{get:async()=>prices}});
+        SIRAYA_REGISTRY:{get:async key=>key==='siraya:official-prices:v1'?prices:null}});
       res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));
     }catch(e){console.error(e);res.writeHead(500);res.end()}
   });
@@ -87,14 +87,14 @@ async function main() {
     for(const id of ids) await row(product,id).locator('.pick').check();
     await price(product,ids[0],'0.72');
     await price(product,ids[1],'0.68');
-    const controls=p=>p.getByText('Multi-vendor pricing and templates',{exact:true});
+    const controls=p=>p.getByText('More pricing actions and templates',{exact:true});
     await controls(product).click();
     await Promise.all([product.waitForEvent('load'),product.locator('#save-template').click()]);
     const sales=await page('sales'), customer=await page();
     await sales.evaluate(()=>localStorage.setItem('siraya:language','zh'));
     await sales.reload();
     await sales.getByRole('heading',{name:'Price calculator'}).waitFor();
-    await sales.getByText('Multi-vendor pricing and templates',{exact:true}).waitFor();
+    await controls(sales).waitFor();
     assert.equal(await sales.locator('html').getAttribute('lang'),'en');
     assert.equal(await sales.locator('[data-site-lang]').count(),0);
     assert.doesNotMatch(await sales.locator('body').innerText(),/\p{Script=Han}/u);
@@ -107,8 +107,8 @@ async function main() {
     await sales.locator('#adjust-value').fill('-0.10');
     await sales.locator('#multi-apply').click();
     for(const id of ids) assert.equal(await row(sales,id).locator('.factor').inputValue(),'0.9');
-    await sales.getByText('Single vendor and filtered pricing',{exact:true}).click();
-    await sales.locator('#overwrite').check();
+    await sales.getByText('Bulk model actions',{exact:true}).click();
+    await sales.locator('#reset-prices').click();
     await sales.locator('#template').selectOption({label:'E2E partner · v1'});
     await sales.locator('#use-template').click();
     assert.equal(await row(sales,ids[0]).locator('.factor').inputValue(),'0.72');
@@ -119,6 +119,7 @@ async function main() {
     assert.match(await sales.locator('#estimate-results').innerText(),/Blended rate\s+\d/);
     assert.match(await sales.locator('#estimate-results').innerText(),/Estimated payment\s+\$/);
     await sales.locator('#customer').fill('E2E Customer');
+    await sales.locator('#discount-reason').fill('Expected monthly usage: 10,000 tokens.');
     const submission=sales.waitForResponse(r=>r.url()===origin+'/sales/quotes'&&r.request().method()==='POST');
     await sales.locator('#create').click();
     const pending=await submission;
@@ -126,7 +127,6 @@ async function main() {
     const {id}=await pending.json(), oldUrl=origin+'/quote/'+id;
     assert.equal((await customer.goto(oldUrl)).status(),404);
     await product.reload();
-    await product.getByText('Recent quotes',{exact:true}).click();
     await product.getByText('Review details',{exact:true}).click();
     assert.match(await product.locator('details details table').innerText(),/0\.68/);
     await Promise.all([product.waitForEvent('load'),product.locator('[data-approve]').click()]);
@@ -139,7 +139,6 @@ async function main() {
     assert.match(await customer.locator('table').innerText(),/USD 5 \/ 1000000 tokens/);
     assert.doesNotMatch(await customer.locator('table').innerText(),/USD 10 \/ 1000000 tokens/);
     await sales.reload();
-    await sales.getByText('Recent quotes',{exact:true}).click();
     await sales.locator('[data-revise]').click();
     await sales.getByText('Revision draft loaded',{exact:true}).waitFor();
     for(const model of ids)await price(sales,model,'1');

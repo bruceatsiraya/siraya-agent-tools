@@ -4,11 +4,14 @@ export interface AuthEnv {
   SIRAYA_METADATA: D1Database;
 }
 
+export type StaffRole = "sales" | "product" | "technical";
+const staffRoles: readonly unknown[] = ["sales", "product", "technical"];
+
 export interface AdminIdentity {
   id: number;
   username: string;
   method: "session" | "token";
-  pricing_role: "sales" | "product";
+  pricing_role: StaffRole;
   can_manage_research_settings?: number;
   can_manage_accounts?: number;
 }
@@ -35,7 +38,7 @@ export async function authenticateAdmin(request: Request, env: AuthEnv): Promise
   const token = cookieValue(request, COOKIE_NAME);
   if (!token) return null;
   const tokenHash = await sha256(token);
-  const row = await env.SIRAYA_METADATA.prepare(`SELECT u.id, u.username, u.pricing_role, u.can_manage_research_settings, u.can_manage_accounts
+  const row = await env.SIRAYA_METADATA.prepare(`SELECT u.id, u.username, COALESCE(u.staff_role, u.pricing_role) AS pricing_role, u.can_manage_research_settings, u.can_manage_accounts
     FROM admin_sessions s JOIN admin_users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`)
     .bind(tokenHash, new Date().toISOString()).first<Omit<AdminIdentity, "method">>();
@@ -45,8 +48,16 @@ export async function authenticateAdmin(request: Request, env: AuthEnv): Promise
   return { ...row, method: "session" };
 }
 
+export function canManageModels(identity: AdminIdentity | null): boolean {
+  return identity?.pricing_role === "product" || identity?.pricing_role === "technical";
+}
+
+export function canOperateModels(identity: AdminIdentity | null): boolean {
+  return identity?.pricing_role === "technical" || identity?.method === "token";
+}
+
 export function canManageResearchSettings(identity: AdminIdentity | null): boolean {
-  return identity?.pricing_role === "product" || identity?.can_manage_research_settings === 1;
+  return canManageModels(identity) || identity?.can_manage_research_settings === 1;
 }
 
 export async function login(request: Request, env: AuthEnv): Promise<Response> {
@@ -125,7 +136,7 @@ export async function manageAccountRoles(request: Request, env: AuthEnv, identit
   }
   if (request.method === "POST") {
     const { results } = await env.SIRAYA_METADATA.prepare(
-      "SELECT id, username, active, pricing_role FROM admin_users ORDER BY username"
+      "SELECT id, username, active, COALESCE(staff_role, pricing_role) AS pricing_role FROM admin_users ORDER BY username"
     ).all();
     return authJson({ accounts: results });
   }
@@ -133,14 +144,26 @@ export async function manageAccountRoles(request: Request, env: AuthEnv, identit
   const id = input?.id;
   const role = input?.role;
   const expected = input?.expectedRole;
+  const active = input?.active;
+  const expectedActive = input?.expectedActive;
   if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
-      (role !== "sales" && role !== "product") || (expected !== "sales" && expected !== "product")) {
+      !staffRoles.includes(role) || !staffRoles.includes(expected) ||
+      (active !== 0 && active !== 1) || (expectedActive !== 0 && expectedActive !== 1)) {
     return authJson({ error: "Choose an account and a valid role." }, 400);
   }
-  const result = await env.SIRAYA_METADATA.prepare(
-    "UPDATE admin_users SET pricing_role = ?, updated_at = ? WHERE id = ? AND pricing_role = ?"
-  ).bind(role, new Date().toISOString(), id, expected).run();
-  if (!result.meta.changes) return authJson({ error: "The account changed. Reload the page and try again." }, 409);
+  const db = env.SIRAYA_METADATA;
+  const now = new Date().toISOString();
+  const [result] = await db.batch([
+    db.prepare(`UPDATE admin_users SET staff_role=?,pricing_role=?,active=?,updated_at=?
+      WHERE id=? AND COALESCE(staff_role,pricing_role)=? AND active=?
+      AND (?=1 OR can_manage_accounts=0 OR EXISTS(
+        SELECT 1 FROM admin_users AS other WHERE other.id<>? AND other.active=1 AND other.can_manage_accounts=1
+      ))`).bind(role, role === "product" ? "product" : "sales", active, now, id, expected, expectedActive, active, id),
+    db.prepare(`INSERT INTO staff_access_events
+      (user_id,actor,previous_role,new_role,previous_active,new_active,created_at)
+      SELECT ?,?,?,?,?,?,? WHERE changes()=1`).bind(id, identity.username, expected, role, expectedActive, active, now)
+  ]);
+  if (!result.meta.changes) return authJson({ error: "The account changed or is the last active account manager." }, 409);
   return authJson({ ok: true });
 }
 
@@ -151,11 +174,12 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
       <h1>Model administration</h1>
       <p class="welcome">Signed in as <strong>${escapeHtml(identity.username)}</strong></p>
       <div class="actions">
-        <a class="primary" href="/sales">Sales quote builder</a>
-        <a class="primary" href="/model-list?manage=1">Manage Model List</a>
-        <a href="/models?manage=1">Manage model metadata</a>
+        ${identity.pricing_role !== "technical" ? '<a class="primary" href="/sales">Pricing management</a>' : ""}
+
+        ${canManageModels(identity) ? `<a href="/models?manage=1">Manage model metadata</a>
+        <a href="/admin/model-release">Model release</a>
         <a href="/models?manage=1&pending=1">Models pending review</a>
-        <a href="/docs/metadata">Administration guide</a>
+        <a href="/docs/metadata">Administration guide</a>` : ""}
         <button id="logout" type="button">Sign out</button>
       </div>
       ${identity.can_manage_accounts === 1 ? accountRoleControls : ""}
@@ -239,7 +263,7 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
 const accountRoleControls = `
 <section aria-labelledby="account-roles-title" style="margin-top:24px">
   <h2 id="account-roles-title">Account roles</h2>
-  <p>Sales can create quotes. PM can create quotes and approve exceptions.</p>
+  <p>Sales manages quotes. PM maintains the catalog and approves prices. Technical verifies model integrations.</p>
   <div id="account-roles"></div>
   <p id="account-roles-status" role="status"></p>
 </section>
@@ -257,31 +281,41 @@ const accountRoleControls = `
       const role = document.createElement("select");
       role.add(new Option("Sales", "sales"));
       role.add(new Option("PM", "product"));
+      role.add(new Option("Technical", "technical"));
       role.value = account.pricing_role;
       label.append(role);
       const save = document.createElement("button");
       save.textContent = "Save role";
       save.disabled = true;
-      role.addEventListener("change", () => { save.disabled = role.value === account.pricing_role; });
-      form.append(label, save);
+      const activeLabel = document.createElement("label");
+      activeLabel.textContent = "Account active";
+      const active = document.createElement("input");
+      active.type = "checkbox";
+      active.checked = Boolean(account.active);
+      activeLabel.append(active);
+      const refreshButton = () => { save.disabled = role.value === account.pricing_role && Number(active.checked) === account.active; };
+      role.addEventListener("change", refreshButton);
+      active.addEventListener("change", refreshButton);
+      form.append(label, activeLabel, save);
       form.addEventListener("submit", async event => {
         event.preventDefault();
-        save.disabled = role.disabled = true;
+        save.disabled = role.disabled = active.disabled = true;
         try {
           const response = await fetch("/admin/accounts", {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id: account.id, role: role.value, expectedRole: account.pricing_role })
+            body: JSON.stringify({ id: account.id, role: role.value, expectedRole: account.pricing_role, active: Number(active.checked), expectedActive: account.active })
           });
           const result = await response.json();
           if (!response.ok) throw Error(result.error || "Could not save the role.");
           account.pricing_role = role.value;
+          account.active = Number(active.checked);
           accountRoleStatus.textContent = "Role saved for " + account.username + ".";
         } catch (error) {
           accountRoleStatus.textContent = error.message;
         } finally {
-          role.disabled = false;
-          save.disabled = role.value === account.pricing_role;
+          role.disabled = active.disabled = false;
+          refreshButton();
         }
       });
       accountRoles.append(form);

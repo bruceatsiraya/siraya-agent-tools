@@ -22,7 +22,8 @@ import { officialPrices, syncOfficialPrices } from "./siraya-prices.js";
 import { salesRoute } from "./sales.js";
 import { correctModelIdentities } from "./model-corrections.js";
 import { renderModelCatalog } from "./catalog.js";
-import { authenticateAdmin, canManageResearchSettings, login, logout, manageAccountRoles, renderAdminPortal } from "./auth.js";
+import { authenticateAdmin, canManageModels, canOperateModels, canManageResearchSettings, login, logout, manageAccountRoles, renderAdminPortal } from "./auth.js";
+import { existingModels, isPublished, latestReleases, modelReleaseRoute, visibleRows } from "./release.js";
 import { enrichPublicInfo } from "./public-info.js";
 import {
   adminModel,
@@ -64,9 +65,10 @@ export default {
     if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
     if (url.pathname === "/sales" || url.pathname.startsWith("/sales/") || url.pathname.startsWith("/quote/")) {
       try {
-        return await salesRoute(request, env, async () => {
+        return await salesRoute(request, env, async (includePrivate = false) => {
           const { registry } = await getListRegistry(env);
-          return modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY));
+          const rows = await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY));
+          return visibleRows(env.SIRAYA_METADATA, rows, includePrivate);
         });
       } catch (error) {
         console.error("Sales quote unavailable", error);
@@ -97,16 +99,18 @@ export default {
       const wantsAdmin = url.searchParams.get("manage") === "1";
       const identity = wantsAdmin ? await authenticateAdmin(request, env) : null;
       if (wantsAdmin && !identity) return Response.redirect(`${url.origin}/admin`, 302);
-      return renderModelCatalog(await getRegistry(env), { adminMode: Boolean(identity) });
+      if (wantsAdmin && !canManageModels(identity)) return json({ error: "model_management_required" }, 403);
+      return renderModelCatalog(identity ? await getRegistry(env) : await publicRegistry(env), { adminMode: Boolean(identity) });
     }
     if (request.method === "GET") {
       const docs = renderDocs(url.pathname);
       if (docs) return docs;
     }
     if (url.pathname === "/health") return json({ ok: true, service: "siraya-mcp-worker" });
-    if (url.pathname === "/registry" && request.method === "GET") return json(await getRegistry(env));
-    if (url.pathname === "/models" && request.method === "GET") return json(await getRegistry(env));
-    if (url.pathname === "/api/models" && request.method === "GET") return json({ data: (await getRegistry(env)).models });
+    if (["/registry", "/models", "/api/models"].includes(url.pathname) && request.method === "GET") {
+      const registry = await publicRegistry(env);
+      return json(url.pathname === "/api/models" ? { data: registry.models } : registry);
+    }
     if (url.pathname === "/refresh" && request.method === "POST") return refreshFromHttp(request, env);
     if (url.pathname.startsWith("/admin/") && ["GET", "POST", "PATCH", "DELETE"].includes(request.method)) {
       return handleAdmin(request, env, url);
@@ -140,11 +144,14 @@ export default {
 
 async function getListRegistry(env: Env) {
   try {
-    return { registry: await applyStoredOverrides(await fetchBaseRegistry(env), env.SIRAYA_METADATA), live: true };
+    const registry = await applyStoredOverrides(await fetchBaseRegistry(env), env.SIRAYA_METADATA);
+    await initializeReleaseBaseline(env, registry);
+    return { registry, live: true };
   } catch (error) {
     console.error("Live Model List refresh failed", error instanceof Error ? error.name : "unknown");
     const cached = await env.SIRAYA_REGISTRY.get<SirayaRegistry>(REGISTRY_KEY, "json");
     if (!cached) throw new Error("No SIRAYA model catalog available.");
+    await existingModels(env.SIRAYA_METADATA, cached.models.map(model => model.id));
     return { registry: correctModelIdentities(cached), live: false };
   }
 }
@@ -153,12 +160,14 @@ async function serveModelList(request: Request, env: Env, url: URL): Promise<Res
   const admin = url.searchParams.get("manage") === "1";
   const exporting = url.pathname.endsWith(".xlsx");
   try {
-    const identity = !exporting || admin ? await authenticateAdmin(request, env) : null;
+    const identity = admin ? await authenticateAdmin(request, env) : null;
     if (admin && !identity) return Response.redirect(new URL("/admin", url).href, 302);
+    if (admin && identity?.pricing_role !== "product") return json({ error: "product_required" }, 403);
     if (request.method === "POST" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
     const { registry, live } = await getListRegistry(env);
-    const rows = await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY));
-    if (!exporting) return modelListPage(rows, registry.generatedAt, live, admin, Boolean(identity));
+    const rows = await visibleRows(env.SIRAYA_METADATA,
+      await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY)), admin);
+    if (!exporting) return modelListPage(rows, registry.generatedAt, live, admin);
     const compact = url.searchParams.get("layout") === "model";
     if (request.method === "GET") return exportModelList(rows.map(row => row.cells),rows,compact);
     let cells;
@@ -167,7 +176,7 @@ async function serveModelList(request: Request, env: Env, url: URL): Promise<Res
     } catch {
       return json({ error: "invalid_discounts" }, 400);
     }
-    return exportModelList(cells,rows,compact);
+    return exportModelList(cells,rows,compact,true);
   } catch (error) {
     console.error("Model List unavailable", error);
     return new Response("Model List is temporarily unavailable.", { status: 503 });
@@ -232,32 +241,32 @@ async function callTool(
   if (name === "siraya_list_models") {
     const refresh = Boolean(args.refresh);
     if (refresh) requireAgentApiKey(agentApiKey);
-    const registry = await getRegistry(env, refresh, agentApiKey);
+    const registry = await publicRegistry(env, refresh, agentApiKey);
     const models = filterModels(registry, args as FilterModelsOptions);
     return { generatedAt: registry.generatedAt, count: models.length, models };
   }
   if (name === "siraya_list_capability_taxonomy") {
-    const registry = await getRegistry(env, false, agentApiKey);
+    const registry = await publicRegistry(env, false, agentApiKey);
     return {
       taxonomy: CAPABILITY_TAXONOMY,
       counts: taxonomyCounts(registry)
     };
   }
   if (name === "siraya_get_model_capabilities") {
-    const registry = await getRegistry(env, false, agentApiKey);
+    const registry = await publicRegistry(env, false, agentApiKey);
     const modelId = requiredString(args.model);
     const model = registry.models.find((candidate) => candidate.id === modelId);
     if (!model) throw new Error(`Unknown model: ${modelId}`);
     return model;
   }
   if (name === "siraya_recommend_model") {
-    const registry = await getRegistry(env, false, agentApiKey);
+    const registry = await publicRegistry(env, false, agentApiKey);
     const model = recommendModel(registry, args as RecommendModelOptions);
     if (!model) throw new Error("No model matched the requested requirements.");
     return model;
   }
   if (name === "siraya_validate_request") {
-    const registry = await getRegistry(env, false, agentApiKey);
+    const registry = await publicRegistry(env, false, agentApiKey);
     const modelId = requiredString(args.model);
     const request = asRecord(args.request);
     const model = findModel(registry, modelId);
@@ -311,6 +320,7 @@ async function fetchBaseRegistry(env: Env, fallbackApiKey?: string): Promise<Sir
 async function refreshRegistry(env: Env, fallbackApiKey?: string): Promise<SirayaRegistry> {
   const inferred = await enrichPublicInfo(await fetchBaseRegistry(env, fallbackApiKey));
   const registry = await applyStoredOverrides(inferred, env.SIRAYA_METADATA);
+  await initializeReleaseBaseline(env, registry);
   console.info('Model identity scan completed', registry.identitySummary);
   await env.SIRAYA_REGISTRY.put(REGISTRY_KEY, JSON.stringify(registry), {
     metadata: { generatedAt: registry.generatedAt }
@@ -333,12 +343,18 @@ async function refreshAndResearch(env: Env): Promise<void> {
 async function handleAdmin(request: Request, env: Env, url: URL): Promise<Response> {
   const identity = await authenticateAdmin(request, env);
   if (!identity) return json({ error: "unauthorized" }, 401);
-  if (identity.method === "session" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
+  if (request.method !== "GET" && identity.method === "session" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
   try {
     if (url.pathname === "/admin/accounts" && (request.method === "POST" || request.method === "PATCH")) {
       return await manageAccountRoles(request, env, identity);
     }
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    if (url.pathname === "/admin/model-release") {
+      if (!canManageModels(identity)) return json({ error: "model_management_required" }, 403);
+      const { registry } = await getListRegistry(env);
+      return modelReleaseRoute(request, env.SIRAYA_METADATA, identity,
+        await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY)));
+    }
     if (url.pathname === "/admin/settings/research-model" && request.method === "PATCH") {
       if (!canManageResearchSettings(identity)) return json({ error: "research_settings_access_required" }, 403);
       const { model } = asRecord(await request.json());
@@ -355,7 +371,12 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
       await saveResearchModel(env.SIRAYA_METADATA, model === null ? null : model.trim());
       return json({ model: await getResearchModel(env) });
     }
-    if (identity.pricing_role === "sales" && request.method !== "GET" && ["model-list","models","research"].includes(parts[1])) return json({error:"product_required"},403);
+    if (["model-list", "models", "research"].includes(parts[1]) && !canManageModels(identity)) {
+      return json({ error: "model_management_required" }, 403);
+    }
+    if ((parts[1] === "model-list" || parts[1] === "research" ||
+        (parts[1] === "models" && parts[3] !== "research" && request.method !== "GET")) &&
+        identity.pricing_role !== "product") return json({ error: "product_required" }, 403);
     if (parts[1] === "model-list" && parts.length === 3) {
       if (parts[2] === "save" && request.method === "POST") {
         const { registry } = await getListRegistry(env);
@@ -428,9 +449,22 @@ async function rebuildEffectiveRegistry(env: Env): Promise<SirayaRegistry> {
   return effective;
 }
 
+async function initializeReleaseBaseline(env: Env, registry: SirayaRegistry) {
+  const cached = await env.SIRAYA_REGISTRY.get<SirayaRegistry>(REGISTRY_KEY, "json");
+  return existingModels(env.SIRAYA_METADATA, (cached?.models ?? registry.models).map(model => model.id));
+}
+
+async function publicRegistry(env: Env, refresh = false, agentApiKey?: string) {
+  const [registry, releases] = await Promise.all([getRegistry(env, refresh, agentApiKey), latestReleases(env.SIRAYA_METADATA)]);
+  const legacy = await existingModels(env.SIRAYA_METADATA, registry.models.map(model => model.id));
+  const models = registry.models.filter(model => isPublished(model.id, releases, legacy));
+  return { ...registry, models };
+}
+
 async function refreshFromHttp(request: Request, env: Env): Promise<Response> {
   const identity = await authenticateAdmin(request, env);
   if (!identity) return json({ error: "unauthorized" }, 401);
+  if (!canOperateModels(identity)) return json({ error: "technical_required" }, 403);
   if (identity.method === "session" && !isSameOrigin(request, new URL(request.url))) {
     return json({ error: "invalid_origin" }, 403);
   }

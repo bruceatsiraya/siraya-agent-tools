@@ -65,11 +65,11 @@ function zip(files: Record<string, string>): ArrayBuffer {
   return result.buffer;
 }
 
-export function exportModelList(rows: Cell[][], catalog:{cells:Cell[];officialPrice?:CatalogPrice}[]=[], compact = false): Response {
+export function exportModelList(rows: Cell[][], catalog:{cells:Cell[];officialPrice?:CatalogPrice}[]=[], compact = false, estimate = false): Response {
   const ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
   const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
-  const banner = ["SIRAYA Model Router | Model List", ...referenceNotes,
+  const banner = [estimate ? "SIRAYA Model Router | Pricing estimate only" : "SIRAYA Model Router | Model List", ...referenceNotes,
     compact ? "One row per model. Billing shows list price → discounted price for each item." : "One row per billing item and scenario. Edit the first discount factor for each model. A factor of 0.88 means 88% of list price."];
   const prices = new Map(catalog.map(row => [row.cells[3], row.officialPrice]));
   const priceRows: Cell[][] = [["Model ID","Scenario","Conditions","Billing item","Currency","List price","Discount Factor","Discounted price","Per quantity","Unit","Synced (UTC)"]];
@@ -176,7 +176,7 @@ export function exportModelList(rows: Cell[][], catalog:{cells:Cell[];officialPr
   }), {
     headers: {
       "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "content-disposition": `attachment; filename="SIRAYA Model Router - ${compact ? "Models" : "Billing items"}.xlsx"`,
+      "content-disposition": `attachment; filename="SIRAYA Model Router - ${estimate ? "Pricing estimate" : compact ? "Models" : "Billing items"}.xlsx"`,
       "cache-control": "no-store"
     }
   });
