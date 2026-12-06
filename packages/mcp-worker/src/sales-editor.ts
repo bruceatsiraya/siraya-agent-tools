@@ -28,8 +28,6 @@ export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, use
     </div>
     ${product?`<div class="pricing-actions">
       <label>Effective at (local time)<input type="datetime-local" id="policy-effective-at"></label>
-      <button id="set-floor" type="button">Propose sales floors</button>
-      <button id="set-default" type="button">Propose sales defaults</button>
       <button id="set-public-price" type="button">Propose public pricing factors</button>
     </div>`:''}
   </details>
@@ -205,12 +203,10 @@ action($('#save-template'),async()=>{
   const description=prompt('Template audience or description (optional)');if(description===null)return;
   await post('/sales/templates',{name,description,items:picked()});location.reload();
 });
-for(const [id,path,title] of [['set-floor','floors','sales floors'],['set-default','defaults','sales defaults'],['set-public-price','public-prices','public pricing factors']]){
-  action($('#'+id),async()=>{const items=picked();if(!preview(items,'Propose '+title))return;
+  action($('#set-public-price'),async()=>{const items=picked();if(!preview(items,'Propose public pricing factors'))return;
     const effective=$('#policy-effective-at').value;
-    await post('/sales/'+path,{items,effectiveAt:effective?new Date(effective).toISOString():undefined});location.reload();
+    await post('/sales/public-prices',{items,effectiveAt:effective?new Date(effective).toISOString():undefined});location.reload();
   });
-}
 action($('#retire-template'),async()=>{const id=Number($('#template').value);if(!id)return notify('Choose a pricing template');if(confirm('Retire template?')){await post('/sales/retire',{id});location.reload()}});
 document.querySelectorAll('[data-approve]').forEach(b=>action(b,async()=>{await post('/sales/quotes/'+b.dataset.approve+'/approve',{});location.reload()}));
 document.querySelectorAll('[data-contract]').forEach(b=>action(b,async()=>{

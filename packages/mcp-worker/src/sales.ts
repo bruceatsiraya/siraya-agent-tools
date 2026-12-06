@@ -60,6 +60,11 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
       return {...row,cells};
     });
   };
+  if (request.method === 'GET' && ['/sales/defaults','/sales/floors'].includes(url.pathname)) {
+    if (!product) return json({error:'PM approval access required'},403);
+    const [rows, prices] = await Promise.all([loadRows(true), settings]);
+    return page('Pricing management', priceManagement(rows, prices, url.pathname === '/sales/defaults'));
+  }
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
     if (!product || identity.method !== 'session') return json({error:'PM account required'},403);
@@ -164,7 +169,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
       .all<Quote & {template_name:string|null;template_version:number|null;contract_id:string|null}>();
     const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string;description:string}>()).results;
     const policies = product ? await pricePolicyList(db) : [];
-    const policyPanel = product ? `<section><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
+    const policyPanel = product ? `<section id="price-policy-approvals"><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
       `<tr><td>#${policy.id} · ${esc(policy.created_by)}<details><summary>Proposed factors</summary><pre>${esc(JSON.stringify(JSON.parse(policy.items_json), null, 2))}</pre></details></td>
       <td>${esc(policy.effective_at)}</td><td>${esc(policy.status)} ${esc(policy.reviewed_by)} ${esc(policy.review_note)}</td>
       <td>${policy.status === 'pending' && policy.created_by !== identity.username ? `<button data-policy-approve="${policy.id}">Approve</button> <button data-policy-return="${policy.id}">Return</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>` : '';
@@ -189,7 +194,8 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     }).join('');
     const switchMode = superAdmin ? `<p><a href="${pricingMode ? '/sales' : '/sales?mode=pricing'}">${pricingMode ? 'Open quote workbench' : 'Open catalog pricing workbench'}</a></p>` : '';
     const historyLink = (offset:number) => '?' + esc(new URLSearchParams({q:search,status:statusFilter,page:String(pageNumber+offset),mode:url.searchParams.get('mode') ?? ''}).toString());
-    return page('Pricing management', `${switchMode}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
+    const managementLinks = product ? '<nav aria-label="Pricing settings"><a href="/sales/defaults">Manage default quote prices</a><a href="/sales/floors">Manage Sales Floor</a></nav>' : '';
+    return page('Pricing management', `${switchMode}${managementLinks}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
       <section><h2>Quote history</h2><form class="tools" method="get">
       <input type="hidden" name="mode" value="${esc(url.searchParams.get('mode'))}"><input aria-label="Search quotes" name="q" value="${esc(search)}" placeholder="Customer, owner, or quote series">
       <select name="status" aria-label="Quote status">${Object.entries({'':'All statuses',pending:'Awaiting approval',issued:'Issued',returned:'Returned',draft:'Draft',revoked:'Revoked'}).map(([value,label])=>`<option value="${value}" ${statusFilter===value?'selected':''}>${label}</option>`).join('')}</select><button>Filter</button>
@@ -236,6 +242,83 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     return result.meta.changes ? json({ok:true}) : json({error:'Quote not found'},404);
   }
   return json({error:'not_found'},404);
+}
+function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSettings>>, defaults: boolean) {
+  const title = defaults ? 'Default quote prices' : 'Sales Floor';
+  const records = rows.map(({cells}) => {
+    const id = String(cells[3]);
+    const base = typeof cells[4] === 'number' ? cells[4] : 1;
+    const configured = (defaults ? prices.salesDefault : prices.floor).get(id);
+    const current = configured ?? base;
+    const source = configured !== undefined ? 'Pricing policy' : defaults ? 'Catalog price' : 'Default quote price';
+    return `<tr><td>${esc(cells[1])}</td><td>${esc(cells[2])}<small>${esc(id)}</small></td>
+      <td>${esc(current)}<small>${source}</small></td>
+      <td><input class="factor" type="number" min="0" max="1" step="any" value="${esc(current)}"
+        aria-label="New factor for ${esc(id)}" data-model="${esc(id)}"></td></tr>`;
+  }).join('');
+  return `<nav aria-label="Pricing management"><a href="/sales?mode=pricing">Pricing management</a>
+    <a href="${defaults ? '/sales/floors' : '/sales/defaults'}">${defaults ? 'Sales Floor' : 'Default quote prices'}</a>
+    <a href="/sales?mode=pricing#price-policy-approvals">Price policy approvals</a></nav>
+    <h1>${title}</h1>
+    <p>${defaults ? 'These factors are used when Sales starts a quote with default prices.' : 'Quotes below the effective floor require PM approval.'}
+    A factor of 0.8 means 80% of list price. Changes take effect after another PM approves them and the effective time is reached.</p>
+    <form id="price-management"><section>
+      <div class="tools"><input type="search" id="price-search" aria-label="Search models" placeholder="Search model, ID, or vendor">
+        <label>Effective at (local time)<input type="datetime-local" name="effectiveAt"></label>
+        <button class="primary" type="submit">Submit changes for approval</button></div>
+      <p id="price-feedback" role="status"></p>
+      <div class="scroll"><table><thead><tr><th>Vendor</th><th>Model</th><th>Effective factor</th><th>New factor</th></tr></thead>
+      <tbody>${records || '<tr><td colspan="4">No models available</td></tr>'}</tbody></table></div>
+    </section></form>
+    <script>
+    const form = document.querySelector('#price-management');
+    const feedback = document.querySelector('#price-feedback');
+    const fields = Array.from(form.querySelectorAll('[data-model]'));
+    document.querySelector('#price-search').oninput = event => {
+      const search = event.target.value.trim().toLowerCase();
+      for (const field of fields) {
+        const row = field.closest('tr');
+        row.hidden = !row.textContent.toLowerCase().includes(search);
+      }
+    };
+    form.noValidate = true;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const changed = fields.filter(field => field.valueAsNumber !== Number(field.defaultValue));
+      if (!changed.length) {
+        feedback.textContent = 'Change at least one model factor.';
+        return;
+      }
+      const invalid = changed.find(field => !Number.isFinite(field.valueAsNumber) || !field.validity.valid);
+      if (invalid) {
+        invalid.closest('tr').hidden = false;
+        invalid.focus();
+        feedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.dataset.model + '.';
+        return;
+      }
+      const button = form.querySelector('button');
+      button.disabled = true;
+      feedback.textContent = 'Submitting pricing changes…';
+      try {
+        const effective = form.elements.effectiveAt.value;
+        const response = await fetch(location.pathname, {
+          method: 'POST', headers: {'content-type':'application/json'},
+          body: JSON.stringify({
+            items: changed.map(field => ({id:field.dataset.model,factor:field.valueAsNumber})),
+            effectiveAt: effective ? new Date(effective).toISOString() : undefined
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error);
+        for (const field of changed) field.value = field.defaultValue;
+        feedback.textContent = 'Submitted for approval. The effective prices above reflect the last page load.';
+      } catch (error) {
+        feedback.textContent = error.message || 'Could not submit pricing changes.';
+      } finally {
+        button.disabled = false;
+      }
+    };
+    </script>`;
 }
 function table(names: string[], cells: Cell[][]) {
   if(cells.some(row=>row.length===names.length+1) && names.length>5){

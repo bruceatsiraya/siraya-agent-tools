@@ -121,6 +121,23 @@ async function main() {
     await release(bruce, 'published', 'verified', 200);
     assert.ok((await indexed()).includes(model));
     assert.equal(sqlite.prepare("SELECT actor FROM model_release_events WHERE model_id=? AND status='published'").get(model).actor, 'bruce');
+    const pricing = await call('GET', '/sales?mode=pricing', 200, { cookie: reviewer });
+    assert.match(pricing.body, /href="\/sales\/defaults"/);
+    assert.match(pricing.body, /href="\/sales\/floors"/);
+    for (const [path, factor] of [['defaults',0.95],['floors',0.9]]) {
+      const factorShown = (body, value) => assert.match(body, new RegExp(
+        'value="' + String(value).replace('.', '\\.') + '"\\s+aria-label="New factor for ' + model + '"'));
+      const inherited = path === 'defaults' ? 0.9 : 0.95;
+      await call('GET', '/sales/' + path, 403, { cookie: sales });
+      const before = await call('GET', '/sales/' + path, 200, { cookie: bruce });
+      factorShown(before.body, inherited);
+      for (const script of before.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(script[1]));
+      await call('POST', '/sales/' + path, 202, { cookie: bruce, data: {items:[{id:model,factor}]} });
+      const policy = sqlite.prepare('SELECT MAX(id) AS id FROM price_policies').get().id;
+      factorShown((await call('GET', '/sales/' + path, 200, { cookie: bruce })).body, inherited);
+      await call('POST', '/sales/policies/' + policy + '/approve', 200, { cookie: reviewer, data: {} });
+      factorShown((await call('GET', '/sales/' + path, 200, { cookie: bruce })).body, factor);
+    }
     const publicCatalog = await call('GET', '/model-list', 200);
     assert.match(publicCatalog.body, /data-factor="0.9" data-id="gpt-4o-isolated-release-fixture"/);
     console.log('PASS: Bruce published the verified model after independent approval of its public pricing.');
