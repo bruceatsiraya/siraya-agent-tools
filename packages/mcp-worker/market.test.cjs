@@ -39,19 +39,49 @@ test('cost comparison keeps zero pricing, refuses missing and conditional rates'
   assert.equal(estimate('openrouter',{...offer,rate:{prompt:null,completion:'1'}},10,10),undefined);
   assert.equal(estimate('infron',{...offer,rate:{cost_type:1,input_price:1,output_price:2,discount_rules:{'price::gt::5000':1}}},10,10),undefined);
 });
-test('hourly view separates newly discovered models from baseline imports',async()=>{
+test('12-hour additions aggregate scan hours and paginate independently of changes',async()=>{
   const db=database();
-  const hour=new Date();hour.setUTCMinutes(0,0,0);
-  await persistCatalog(db,'openrouter',new Date(hour.getTime()-1000).toISOString(),[offer]);
-  await persistCatalog(db,'openrouter',hour.toISOString(),[offer,{...offer,id:'grok-new',key:'xai/grok-new'}]);
-  const url=new URL('https://example.org/market?tab=hourly');
-  url.searchParams.set('hour',hour.toISOString());
-  const request=new Request(url,{headers:{authorization:'Bearer test-only'}});
-  const page=await(await marketPage(request,{SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'},async()=>({models:[]}))).text();
-  assert.match(page,/1 of 16 sources completed/);
-  assert.match(page,/1 new models/);
-  assert.match(page,/xai\/grok-new/);
-  assert.doesNotMatch(page,/Baseline import/);
+  const baseline='2026-01-01T00:00:00.000Z';
+  const start=Math.floor((Date.now()+8*3600000)/(12*3600000))*12*3600000-8*3600000-12*3600000;
+  const at=hours=>new Date(start+hours*3600000).toISOString();
+  await persistCatalog(db,'openrouter',baseline,[offer]);
+  await persistCatalog(db,'infron',baseline,[{...offer,id:'infron-baseline',key:'xai/infron-baseline'}]);
+  const added=Array.from({length:26},(_,i)=>({...offer,id:'new-'+i,key:'xai/new-'+i}));
+  await persistCatalog(db,'openrouter',at(0),[offer,added[0]]);
+  await persistCatalog(db,'openrouter',at(7),[
+    {...offer,lifecycle:'Deprecated',rate:{...offer.rate,prompt:'0.000003'}},...added
+  ]);
+  await persistCatalog(db,'infron',at(8),[offer]);
+  await persistCatalog(db,'openrouter',at(9),[
+    {...offer,evidence:'edited source note',lifecycle:'Deprecated',rate:{completion:'0.000002',prompt:'0.000003'}},...added
+  ]);
+  await persistCatalog(db,'openrouter',at(12),[...added,{...offer,id:'after-window',key:'xai/after-window'}]);
+
+  const loadTab=async query=>{
+    const request=new Request('https://example.org/market?'+query,{headers:{authorization:'Bearer test-only'}});
+    return (await marketPage(request,{SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'},async()=>({models:[]}))).text();
+  };
+  const first=await loadTab('tab=hourly&hour='+encodeURIComponent(at(7)));
+  assert.match(first,/<h2>Model additions<\/h2>/);
+  assert.match(first,/2 of 16 sources completed/);
+  assert.match(first,/26 new models · 1 new source listings/);
+  assert.match(first,/Page 1 of 2/);
+  assert.match(first,/xai\/new-25/);
+  assert.doesNotMatch(first,/xai\/new-0<\/a>|xai\/after-window|<del>/);
+  assert.match(first,/tab=changes&amp;period=[^"]+"[^>]*>Model changes/);
+  const period=encodeURIComponent(at(0));
+  const second=await loadTab('tab=additions&period='+period+'&page=2');
+  assert.match(second,/Page 2 of 2/);
+  assert.match(second,/xai\/new-0<\/a>/);
+  assert.match(second,/New source for model/);
+  assert.doesNotMatch(second,/xai\/new-25<\/a>/);
+
+  const changes=await loadTab('tab=changes&period='+period);
+  assert.match(changes,/<h2>Model changes<\/h2>/);
+  assert.match(changes,/1 model changes · 0 document updates/);
+  assert.match(changes,/<strong>Pricing · prompt<\/strong> <del>0\.000001<\/del> .*<ins>0\.000003<\/ins>/);
+  assert.match(changes,/<strong>Lifecycle<\/strong> <del>—<\/del> .*<ins>Deprecated<\/ins>/);
+  assert.doesNotMatch(changes,/xai\/new-|Pricing · completion|edited source note/);
 });
 test('atomic D1 baseline, retry, revisions and authenticated candidate view',async()=>{
   const db=database(),t='2026-12-05T00:00:00Z',later='2026-12-05T01:00:00Z';
