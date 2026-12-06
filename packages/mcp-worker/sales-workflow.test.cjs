@@ -11,6 +11,10 @@ test('migrated database enforces quote approval, immutable revisions and templat
   migrate('0004_sales_quotes.sql');
   sqlite.prepare("INSERT INTO sales_quotes VALUES (?,'Legacy','rep','2026','2999',0,'','[]')").run('a'.repeat(48));
   migrate('0005_sales_pricing.sql');
+  migrate('0006_research_settings.sql');
+  migrate('0007_research_settings_access.sql');
+  migrate('0008_account_role_management.sql');
+  migrate('0010_release_and_pricing.sql');
   const db = {
     prepare(sql) {
       const stmt=sqlite.prepare(sql); let args=[];
@@ -23,14 +27,18 @@ test('migrated database enforces quote approval, immutable revisions and templat
     },
     batch(stmts){return stmts.map(s=>s.run())}
   };
-  let role='sales';
-  const sales={};
-  const code=ts.transpileModule(fs.readFileSync(__dirname+'/src/sales.ts','utf8'),{
+  let role='sales', username='rep';
+  const compile=file=>ts.transpileModule(fs.readFileSync(__dirname+'/src/'+file+'.ts','utf8'),{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
   }).outputText;
-  new Function('require','exports',code)(name=>name.includes('auth')?
-    {authenticateAdmin:async()=>({method:'session',username:role==='product'?'pm':'rep',pricing_role:role})}:
-    {headers:[],correctQuoteIdentity:c=>c},sales);
+  const release={}, sales={};
+  new Function('require','exports',compile('release'))(()=>({
+    canManageModels: identity => ['product','technical'].includes(identity.pricing_role),
+    canOperateModels: identity => identity.pricing_role === 'technical'
+  }),release);
+  new Function('require','exports',compile('sales'))(name=>name.includes('auth')?
+    {authenticateAdmin:async()=>({method:'session',username,pricing_role:role})}:
+    name.includes('release')?release:{headers:['No.','Vendor','Name','ID','Factor'],correctQuoteIdentity:c=>c},sales);
   const call=(path,body)=>sales.salesRoute(new Request('https://example.com'+path, body?
     {method:'POST',headers:{origin:'https://example.com'},body:JSON.stringify(body)}:{}),
     {SIRAYA_METADATA:db},async()=>[{cells:[1,'Vendor','Model','model',0.8]}]);
@@ -39,30 +47,62 @@ test('migrated database enforces quote approval, immutable revisions and templat
   assert.equal((await call('/quote/'+'a'.repeat(48))).status,200);
   assert.equal((await call('/sales/floors',{items})).status,403);
   assert.equal((await call('/sales/templates',{name:'Partner',items})).status,403);
-  role='product';
-  assert.equal((await call('/sales/floors',{items})).status,200);
+  role='technical';
+  assert.equal((await call('/sales/quotes',quote)).status,403);
+  role='product'; username='pm';
+  assert.equal((await call('/sales/floors',{items})).status,202);
+  assert.equal((await call('/sales/policies/1/approve',{})).status,409);
+  username='pm-reviewer';
+  assert.equal((await call('/sales/policies/1/approve',{})).status,200);
   for(const factor of [0.70,0.69]){
     assert.equal((await call('/sales/templates',{name:'Partner',items:[{id:'model',factor}]})).status,200);
   }
   assert.equal(sqlite.prepare('SELECT MAX(version) AS v FROM sales_templates').get().v,2);
-  role='sales';
+  role='sales'; username='rep';
   const issued=await call('/sales/quotes',{...quote,templateId:1});
   assert.equal(issued.status,201);
   const parentId=new URL((await issued.json()).url).pathname.split('/')[2];
-  const revision={...quote,parentId,items:[{id:'model',factor:0.65}]};
+  const revision={...quote,parentId,discountReason:'Internal volume commitment',items:[{id:'model',factor:0.65}]};
+  assert.equal((await call('/sales/quotes',{...revision,discountReason:''})).status,400);
   const pending=await call('/sales/quotes',revision);
   assert.equal(pending.status,202);
   const {id}=await pending.json();
   assert.equal((await call('/sales/quotes',revision)).status,409);
   assert.equal((await call('/quote/'+id)).status,404);
   assert.equal((await call('/sales/quotes/'+id+'/approve',{})).status,403);
-  role='product';
+  role='product'; username='pm';
   assert.equal((await call('/sales/quotes/'+id+'/approve',{})).status,200);
   const publicPage=await call('/quote/'+id);
-  assert.match(await publicPage.text(),/0\.65/);
+  const publicHtml = await publicPage.text();
+  assert.match(publicHtml,/0\.65/);
+  assert.doesNotMatch(publicHtml,/Internal volume commitment/);
   assert.match(await (await call('/quote/'+parentId)).text(),/0\.7/);
   const snapshot=sqlite.prepare('SELECT * FROM sales_quotes WHERE id=?').get(id);
   assert.equal(snapshot.version,2);assert.equal(snapshot.approved_by,'pm');
   assert.equal((await call('/sales/quotes/'+id+'/approve',{})).status,409);
+  role='sales'; username='rep';
+  const next = await call('/sales/quotes',{...revision,parentId:id});
+  const nextId = (await next.json()).id;
+  role='product'; username='pm';
+  assert.equal((await call('/sales/quotes/'+nextId+'/return',{note:'Confirm volume'})).status,200);
+  assert.equal((await call('/quote/'+nextId)).status,404);
+  await release.existingModels(db,['model']);
+  const catalog = [{cells:[1,'Vendor','Model','model',0.8]}, {cells:[2,'Vendor','New','new',1],officialPrice:{}}];
+  const visibleIds = async () => (await release.visibleRows(db,catalog)).map(row=>row.cells[3]);
+  const change = (role,status,expected) => release.modelReleaseRoute(
+    new Request('https://example.com/admin/model-release',{method:'POST',
+      body:JSON.stringify({model:'new',status,expected,note:'Verified billing and model ID'})}),
+    db,{pricing_role:role,username:role},catalog);
+  assert.deepEqual(await visibleIds(),['model']);
+  assert.equal((await change('product','published','discovered')).status,409);
+  assert.equal((await change('technical','verified','discovered')).status,200);
+  assert.equal((await change('product','published','verified')).status,409);
+  sqlite.prepare(`INSERT INTO price_policies(items_json,effective_at,created_by,created_at,status)
+      VALUES (?,'2020','pm','2020','approved')`).run(JSON.stringify([{id:'new',factor:0.9,kind:'public'}]));
+  assert.equal((await change('technical','published','verified')).status,403);
+  assert.equal((await change('product','published','verified')).status,200);
+  assert.deepEqual(await visibleIds(),['model','new']);
+  assert.equal((await change('technical','paused','published')).status,200);
+  assert.deepEqual(await visibleIds(),['model']);
   sqlite.close();
 });

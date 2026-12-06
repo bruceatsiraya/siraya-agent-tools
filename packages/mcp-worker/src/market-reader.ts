@@ -1,0 +1,435 @@
+import { inferCapabilities } from "@siraya/agent";
+import type { MarketSource } from "./market-sources.js";
+
+export interface Offer {
+  id: string;
+  key: string;
+  family: string;
+  inputs: string[];
+  outputs: string[];
+  url: string;
+  evidence: string;
+  listed?: string;
+  listedUrl?: string;
+  deprecated?: string;
+  eol?: string;
+  lifecycle?: string;
+  apiId?: string;
+  idType?: string;
+  accountListings?: string[];
+  accountCalls?: {scope:string;at:string}[];
+  rate?: Record<string, unknown>;
+}
+export function knownOutput(key:string):string|undefined {
+  const id=key.split("/").at(-1)!.toLowerCase();
+  if(/text-embedding|(?:^|-)embedding(?:-|$)/.test(id))return "embedding";
+  if(/moderation/.test(id))return "classification";
+  if(/^(?:(?:dola-|dreamina-)?seed(?:ream|edit)|cogview|glm-image|chatgpt-image|image-\d)/.test(id))return "image";
+  if(/^(?:(?:dola-|dreamina-)?seedance|cogvideox|video-\d)|^wan[\d.]+-.*video/.test(id))return "video";
+  if(/^(?:music-\d|speech-\d|tts-|cosyvoice-)|(?:^|-)tts(?:-|$)/.test(id))return "audio";
+  if(/^(?:whisper-|paraformer-)|(?:^|-)(?:asr|transcribe)(?:-|$)/.test(id))return "text";
+}
+export function identity(id: string, owner?: string) {
+  const full = id.toLowerCase();
+  const [namespace, slug] = full.includes("/") ? full.split(/\/(.*)/s) : [owner || inferCapabilities({ id }).provider, full];
+  const aliases: Record<string,string> = { "z-ai":"zhipu", "zai":"zhipu", "x-ai":"xai", "qwen":"alibaba", "moonshotai":"moonshot", "bytedance":"byteplus" };
+  const vendor = namespace && (aliases[namespace] ?? namespace);
+  return vendor && vendor !== "unknown" ? vendor + "/" + slug : full;
+}
+function offer(source: MarketSource, id: string, url: string, evidence: string): Offer {
+  const slug = id.split("/").at(-1)!;
+  const model = inferCapabilities({ id: slug });
+  const owner = ({ zai: "z-ai", xai: "x-ai", alibaba: "qwen", moonshot: "moonshotai" } as Record<string,string>)[source.id] ??
+    (["openrouter","infron","aws","azure"].includes(source.id) ? undefined : source.id);
+  return { id, key: identity(id, owner), family: model.family, inputs: model.inputModalities,
+    outputs: model.outputModalities, url, evidence };
+}
+export function visibleText(html: string) {
+  return html.replace(/<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ").replace(/<\/(?:h[1-6]|p|tr|li|section|div)>/gi, "\n")
+    .replace(/<\/(?:td|th)>/gi," | ").replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;/gi," ")
+    .replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"')
+    .replace(/[^\S\n]+/g," ").replace(/ *\n\s*/g,"\n").trim();
+}
+export function readPage(source: MarketSource, html: string, url: string) {
+  const clean = html.replace(/<(script|style|nav|aside|footer|header|svg)\b[^>]*>[\s\S]*?<\/\1>/gi," ");
+  const rows = new Map<string,Offer>();
+  function add(id: string, evidence: string, link = url) {
+    if (!id || id.length > 200 || /-(?:models|quickstart)$/.test(id)) return;
+    const key = id.toLowerCase();
+    const row=rows.get(key)??offer(source,id,link,evidence.slice(0,1400));
+    // Require an explicit lifecycle label on a line mentioning only this model.
+    if(source.pattern && [...evidence.matchAll(source.pattern)].length===1){
+      row.listed??=dateOnly(evidence.match(/(?:release date|launched on|listed on)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+      row.deprecated??=dateOnly(evidence.match(/(?:deprecation date|deprecated on)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+      row.eol??=dateOnly(evidence.match(/(?:end of life|shutdown date|retires on|EOL)\s*[:|]?\s*(\d{4}-\d{2}-\d{2})/i)?.[1]);
+    }
+    rows.set(key,row);
+  }
+  if (source.links) {
+    for (const match of clean.matchAll(/\bhref=["']([^"'<>]+)["']|\]\(([^\s)]+)\)/gi)) {
+      let link: URL;
+      try { link = new URL(match[1] ?? match[2],url); } catch { continue; }
+      if (link.origin !== new URL(url).origin) continue;
+      const id = source.links.exec(link.pathname)?.[1];
+      if (id) add(id,id,link.href);
+    }
+  } else if (source.pattern) {
+    for (const line of visibleText(clean).split("\n")) {
+      for (const m of line.matchAll(source.pattern)) add(m[0].replace(/[.-]+$/,""),line);
+    }
+  }
+  return [...rows.values()];
+}
+async function request(url: string) {
+  const response = await fetch(url,{signal:AbortSignal.timeout(25000)});
+  if (!response.ok) throw Error(new URL(url).hostname+" HTTP "+response.status);
+  return response;
+}
+export async function getPage(url: string) {
+  const response = await request(url);
+  return { url:response.url || url, body:await response.text() };
+}
+function modalities(value: unknown) {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return []; }
+  }
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+}
+async function catalogApi(source: MarketSource) {
+  const infron = source.id === "infron";
+  const rows = new Map<string,Offer>();
+  let received = 0;
+  for (let page=1;page<=30;page++) {
+    const url = source.api! + (infron ? "?page="+page+"&page_size=100" : "");
+    const payload = await (await request(url)).json() as {data: Record<string,unknown>[]; total?:number};
+    if (!Array.isArray(payload.data)) throw Error("Unexpected catalog format");
+    for (const item of payload.data) {
+      const id = infron ? item.model_id_str : item.id;
+      if (typeof id !== "string" || !id) throw Error("Missing model ID");
+      if (infron && item.deprecated === true) continue;
+      const row = offer(source,id,url,String(item.nickname || item.name || id));
+      row.listed=dateOnly(infron ? item.create_time : item.created);
+      row.deprecated=dateOnly(item.deprecated_at ?? item.deprecation_date);
+      row.eol=dateOnly(item.eol_at ?? item.end_of_life ?? item.shutdown_date);
+      const arch = item.architecture as Record<string,unknown> | undefined;
+      const input = modalities(infron ? item.input_type : arch?.input_modalities);
+      const output = modalities(infron ? item.output_type : arch?.output_modalities);
+      if (input.length) row.inputs = input;
+      if (output.length) row.outputs = output;
+      row.rate = infron ? Object.fromEntries(Object.entries(item).filter(([key]) =>
+        /price|_rules$|^(cost_type|is_free|currency)$/.test(key))) : item.pricing as Offer["rate"];
+      if (infron && typeof item.model_family_name === "string") row.family = item.model_family_name;
+      rows.set(id.toLowerCase(),row);
+    }
+    received += payload.data.length;
+    if (!infron || received === payload.total || (payload.total == null && payload.data.length<100)) return [...rows.values()];
+    if (payload.data.length === 0) break;
+  }
+  throw Error("Incomplete catalog pagination");
+}
+function dateOnly(value:unknown) {
+  if(typeof value==="number" && value>0 && value<253402300800) return new Date(value*1000).toISOString().slice(0,10);
+  if(typeof value!=="string")return;
+  const date=value.match(/^\d{4}-\d{2}-\d{2}(?=$|T| )/)?.[0];
+  if(date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date)return date;
+}
+interface PriceProduct {sku:string;attributes:{model?:string;regionCode?:string;provider?:string;usagetype?:string}}
+interface PriceTerm {effectiveDate:string;priceDimensions:Record<string,{unit:string;pricePerUnit:Record<string,string>;description:string}>}
+async function bedrockPriceCatalog(source:MarketSource) {
+  const rows=new Map<string,Offer>();
+  for(const region of ["us-east-1","us-west-2","ap-southeast-1"]) {
+    for(const service of ["AmazonBedrock","AmazonBedrockFoundationModels"]) {
+      const url="https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"+service+"/current/"+region+"/index.json";
+      const data=await (await request(url)).json() as {products:Record<string,PriceProduct>;terms:{OnDemand:Record<string,Record<string,PriceTerm>>}};
+      let found=0;
+      for(const p of Object.values(data.products)){
+        const name=p.attributes.model?.trim();
+        if(!name || p.attributes.regionCode!==region)continue;
+        const terms=Object.values(data.terms.OnDemand[p.sku]??{});
+        if(!terms.length)continue;
+        found++;
+        const id=name.toLowerCase(), row=rows.get(id)??offer(source,name,url,"AWS Price List · "+name);
+        row.key="aws/"+id;
+        row.rate??={};
+        row.rate[p.sku]={region,source:url,usage:p.attributes.usagetype,terms:terms.flatMap(t=>Object.values(t.priceDimensions).map(d=>({date:t.effectiveDate,unit:d.unit,price:d.pricePerUnit,description:d.description})))};
+        rows.set(id,row);
+      }
+      if(!found)throw Error("Empty AWS price catalogue for "+service+" / "+region);
+    }
+  }
+  return [...rows.values()];
+}
+function publishedDate(value:string){
+    const iso=dateOnly(value);
+    if(iso)return iso;
+    if(!/^[A-Z][a-z]+ \d{1,2}, \d{4}$/.test(value))return;
+    const date=new Date(value+" UTC");
+    if(Number.isFinite(date.getTime()))return date.toISOString().slice(0,10);
+}
+export function readClaudeLifecycle(source:MarketSource, html:string, url:string) {
+  const offers:Offer[]=[];
+  for(const line of visibleText(html).split("\n")){
+    const [id,status,deprecated,eol]=line.split("|").map(cell=>cell.trim().replace(/^`|`$/g,""));
+    if(!/^claude-[\w.-]+$/.test(id)||!["Active","Legacy","Deprecated","Retired"].includes(status))continue;
+    const row=offer(source,id,url,line);
+    row.lifecycle=status;
+    row.deprecated=publishedDate(deprecated??"");
+    row.eol=publishedDate(eol??"");
+    offers.push(row);
+  }
+  return offers;
+}
+function applyLifecycle(source:MarketSource, offers:Offer[], page:{body:string;url:string}) {
+  const rows=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
+  function add(id:string, changes:Partial<Offer>, evidence:string){
+    const row=rows.get(id)??offer(source,id,page.url,evidence);
+    Object.assign(row,changes,{url:page.url,evidence});
+    if(changes.listed)row.listedUrl=page.url;
+    rows.set(id,row);
+  }
+  if(source.id==="google"){
+    for(const table of page.body.matchAll(/{% table %}([\s\S]*?){% \/table %}/g)){
+      if(!/\* Release date\s+\* Shutdown date/.test(table[1]))continue;
+      for(const block of table[1].split(/^\s*---\s*$/m).slice(1)){
+        const cells=Array.from(block.matchAll(/^\s*\* *(.*)$/gm),m=>m[1].trim());
+        const id=cells[0]?.match(/^`((?:gemini|veo|imagen|lyria|gemma)-[\w.-]+)`$/)?.[1];
+        if(id)add(id,{listed:publishedDate(cells[1]??""),eol:publishedDate(cells[2]??"")},block.trim());
+      }
+    }
+  }else if(source.id==="openai"){
+    for(const tr of page.body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)){
+      const cells=Array.from(tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi),m=>visibleText(m[1]));
+      const [end,models,status,,notice]=cells;
+      if(!end||!models)continue;
+      const eol=publishedDate(end);
+      if(!eol||!["Deprecated","Shutdown","Retired"].includes(status))continue;
+      for(const id of models.matchAll(/\b(?:gpt|chatgpt|o[1-9]|sora|tts|whisper|text|dall-e|davinci|babbage|omni|computer-use)[\w.-]*/g)){
+        add(id[0],{eol,deprecated:publishedDate(notice??""),lifecycle:status==="Deprecated"?status:"Retired"},cells.join(" | "));
+      }
+    }
+  }else{
+    for(const tr of page.body.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)){
+      const cells=Array.from(tr[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi),m=>visibleText(m[1]).replace(/\u200b/g,""));
+      const [id,version]=cells;
+      const listed=publishedDate(version??"");
+      if(/^seed[\w.-]+$/.test(id)&&listed)add(id,{listed},cells.join(" | "));
+    }
+  }
+  return [...rows.values()];
+}
+function documentedTables(html:string){
+  return Array.from(html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi),table=>
+    Array.from(table[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi),row=>
+      Array.from(row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi),cell=>visibleText(cell[1]).trim())));
+}
+async function cloudVendorCatalogue(source:MarketSource){
+  const alibaba=source.id==="alibaba";
+  const page=await getPage(alibaba?source.pricing:source.page);
+  const rows=new Map<string,Offer>();
+  const supported=(id:string)=>alibaba
+    ? /^(?:qwen|qwq|qvq|wan|cosyvoice|paraformer|sambert|fun-|gte-|text-embedding-|multimodal-embedding-|qwen-image|z-image)[a-z0-9._-]*$/i.test(id)
+    : /^(?:hy\d|hy-|hunyuan)[a-z0-9._-]*$/i.test(id);
+  const firstToken=(cell:string)=>cell?.match(/^[a-z][a-z0-9._-]*(?=\s|$)/i)?.[0];
+  for(const [header,...body] of documentedTables(page.body)){
+    const column=header?.findIndex(c=>alibaba?/^Model ID$/i.test(c):/model\s*[（(]调用参数[）)]/i.test(c))??-1;
+    if(column<0)continue;
+    for(const cells of body){
+      const id=firstToken(cells[column]);
+      if(!id||!supported(id))continue;
+      const evidence=cells.join(" | ").slice(0,1400);
+      const row=rows.get(id.toLowerCase())??offer(source,id,page.url,evidence);
+      const target=cells[column].match(/(?:equivalent to|automatically routed to)\s+([a-z][\w.-]+)/i)?.[1];
+      row.idType=target&&target.toLowerCase()!==id.toLowerCase()?"Alias / equivalent":
+        row.idType??(/-(?:20\d{2}-\d{2}-\d{2}|\d{8})(?:-|$)/.test(id)?"Snapshot":"Documented API ID");
+      if(target)row.apiId=target.replace(/\.$/,"");
+      row.lifecycle="Active";
+      rows.set(id.toLowerCase(),row);
+    }
+  }
+  if(!rows.size)throw Error("No models read from official API ID columns");
+  const notice=await getPage(alibaba?"https://www.alibabacloud.com/help/en/model-studio/model-depreciation":"https://cloud.tencent.com/announce/detail/2602");
+  const tencentDate=visibleText(notice.body).match(/下线时间[：:]\s*北京时间\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  for(const [header,...body] of documentedTables(notice.body)){
+    if(!header||!(alibaba?header[0]==="Date"&&header[1]==="Model IDs":/下线模型\s*model/.test(header[0])))continue;
+    for(const cells of body){
+      const date=alibaba?publishedDate(cells[0]?.match(/^[A-Z][a-z]+ \d{1,2}, \d{4}/)?.[0]??""):
+        tencentDate&&[tencentDate[1],tencentDate[2].padStart(2,"0"),tencentDate[3].padStart(2,"0")].join("-");
+      if(!date)continue;
+      for(const value of alibaba?(cells[1]??"").split(/[,，](?![^()]*\))/):[cells[0]]){
+        const id=firstToken(value?.trim());
+        if(!id||!supported(id))continue;
+        const existing=rows.get(id.toLowerCase());
+        const scoped=/only|Token Plan/i.test(value);
+        const row=existing??offer(source,id,notice.url,value);
+        row.evidence=(row.evidence+" | "+notice.url+" | "+date+" | "+value).slice(-1400);
+        if(!scoped){
+          row.lifecycle="Deprecated";row.eol=date;
+          if(!existing)row.idType="Historical API ID";
+        }else if(!existing){
+          row.lifecycle="Unknown";row.idType="Historical API ID";
+        }
+        const reroute=alibaba?value.match(/automatically routed to\s+([a-z][\w.-]+)/i)?.[1]:
+          cells[2]==="是"?cells[1]:undefined;
+        if(reroute){row.idType="Migration alias";row.apiId=reroute;}
+        rows.set(id.toLowerCase(),row);
+      }
+    }
+  }
+  return {offers:[...rows.values()],page};
+}
+export async function collect(source: MarketSource) {
+  const api = source.id==="openrouter" || source.id==="infron";
+  let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
+  if(source.id==="kling"){
+    page=await getPage(source.page);
+    const docs=[...new Set(page.body.match(/https:\/\/kling\.ai\/document-api\/api\/(?:image|video)\/[\w/-]+\/(?:text-to-video|video-omni|image-generation)\.md/g)??[])];
+    const models=new Map<string,Offer>();
+    for(let i=0;i<docs.length;i+=4){
+      const batch=await Promise.all(docs.slice(i,i+4).map(getPage));
+      for(const doc of batch){
+        const output=doc.url.includes("/api/image/")?"image":"video";
+        for(const m of doc.body.matchAll(/(?:\bPath:\s*[`'"]+|https:\/\/api-singapore\.klingai\.com)\/(text-to-video|omni-video|image-generation)\/(kling-[a-z0-9][\w.-]*)[`'"]/gi)){
+          const apiId=m[2].toLowerCase();
+          const id=output==="image"&&!apiId.startsWith("kling-image-")?apiId.replace(/^kling-/,"kling-image-"):apiId;
+          if(models.has(id))continue;
+          const row=offer(source,id,doc.url,"POST "+source.api+"/"+m[1]+"/"+apiId);
+          row.key=identity(id,"kuaishou");
+          row.family="Kling";
+          row.inputs=["text"];
+          row.outputs=[output];
+          row.apiId=apiId;
+          row.lifecycle="Unknown";
+          row.idType="Documented endpoint";
+          models.set(id,row);
+        }
+      }
+    }
+    offers=[...models.values()];
+  }
+  else if(source.id==="alibaba"||source.id==="tencent"){
+    ({offers,page}=await cloudVendorCatalogue(source));
+  }
+  else if(source.id==="anthropic"){
+    page=await getPage(source.page);
+    offers=readClaudeLifecycle(source,page.body,page.url);
+  }
+  else if(source.id==="aws") offers=await bedrockPriceCatalog(source);
+  else if (api) offers = await catalogApi(source);
+  else if(source.id==="google") {
+    offers=[];
+    for(const url of [source.page,"https://aistudio.google.com/llms.txt"]) {
+      page=await getPage(url).catch(()=>undefined);
+      if(page) offers=readPage(source,page.body,page.url);
+      if(offers.length)break;
+    }
+  }
+  else {
+    page = await getPage(source.page);
+    offers = readPage(source,page.body,page.url);
+  }
+  if (!offers.length) throw Error("No model entries found");
+  const vendorDocs:Record<string,string[]> = {
+    deepseek:["https://api-docs.deepseek.com/updates/"],
+    moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
+    minimax:["https://platform.minimax.io/docs/faq/models.md"],
+    zai:["https://docs.z.ai/api-reference/image/generate-image.md","https://docs.z.ai/api-reference/video/generate-video.md"],
+  };
+  if(vendorDocs[source.id]){
+    const merged=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
+    for(const url of vendorDocs[source.id]){
+      const doc=await getPage(url);
+      const content=doc.body.includes("<html")?visibleText(doc.body):doc.body;
+      let section="";
+      let publicationDate:string|undefined;
+      for(const line of content.split("\n")){
+        if(/^\s*#{1,6} /.test(line))section=line.trim();
+        const headingDate=line.trim().match(/^(?:#{1,6}\s+)?(?:Date:\s*)?(\d{4}-\d{2}-\d{2})(?:\s|$)/)?.[1];
+        if(headingDate)publicationDate=dateOnly(headingDate);
+        // Catalogue rows and explicit version identifiers exclude article slugs and prose.
+        const ids=source.id==="moonshot"?line.match(/(?<=`)(?:kimi-|moonshot-v)[\w.-]+(?=`)/gi)
+          :source.id==="minimax"?line.match(/(?<=\|\s|\[)(?:MiniMax-[MH][\w.-]+|(?:speech|music|image|video)-\d[\w.-]*)(?=\s*\||\])/gi)
+          :source.pattern?line.match(source.pattern):null;
+        if(!ids||(!/\||`/.test(line)&&!["zai","deepseek","alibaba"].includes(source.id)))continue;
+        for(const raw of ids){
+          const id=raw.toLowerCase().replace(/[.-]+$/,"");
+          if(/(?:-models|-series|-quickstart|-api|-latest-model)$/.test(id)||id.length>70)continue;
+          if(source.id==="deepseek"&&!/^deepseek-(?:chat|reasoner|flash|v\d[^ ]*\d|v\d(?:\.\d+)*-(?:pro|flash))$/.test(id))continue;
+          const existing=merged.get(id);
+          const row=existing??offer(source,raw,doc.url,line.slice(0,1400));
+          if(source.id==="moonshot"&&/deprecated models/i.test(section)){
+            row.lifecycle="Deprecated";row.url=doc.url;row.evidence=line.slice(0,1400);
+          }
+          if((source.id==="alibaba"&&/release-notes/.test(url)||source.id==="deepseek")&&
+             publicationDate&&/\b(?:officially release|launched|now available|has been upgraded to)\b/i.test(line)&&!row.listed){
+            row.listed=publicationDate;row.listedUrl=doc.url;
+          }
+          if(source.id==="deepseek"&&id==="deepseek-v4.1-flash-1017"&&/use\s+[`"]?deepseek-flash/i.test(line)){
+            row.apiId="deepseek-flash";row.evidence=line.slice(0,1400);row.url=doc.url;
+          }
+          merged.set(id,row);
+        }
+      }
+    }
+    if(source.id==="minimax"){
+      const notes=await getPage(vendorDocs.minimax[0]);
+      if(/November 18, 2026:\*\* These models will be retired/i.test(notes.body)){
+        for(const [id,row] of merged)if(/^minimax-m2\.[57](?:-highspeed)?$/.test(id)){
+          row.eol="2026-11-18";row.url=notes.url;
+          row.evidence="Pay-as-you-go API retirement notice: November 18, 2026.";
+        }
+      }
+    }
+    offers=[...merged.values()].filter(row=>!/^music-\d[\d.]*-[a-z]+-[a-z]+/i.test(row.id));
+  }
+  const additionalCatalogues:Record<string,{url:string;ids:RegExp}[]> = {
+    xai:[
+      {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
+      {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
+    ],
+    byteplus:[
+      {url:source.pricing,ids:/^(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)$/gim}
+    ]
+  };
+  if(additionalCatalogues[source.id]){
+    const merged=new Map(offers.map(row=>[row.key,row]));
+    for(const extra of additionalCatalogues[source.id]){
+      const doc=await getPage(extra.url);
+      // ModelArk serializes its pricing table cells in the public page document.
+      const content=source.id==="byteplus"
+        ? Array.from(doc.body.matchAll(/\\"insert\\":\\"([a-z0-9.-]+)(?:\\\\n)?\\"/gi),match=>match[1]).join("\n")
+        : doc.body;
+      for(const row of readPage({...source,links:undefined,pattern:extra.ids},content,doc.url)){
+        if(!merged.has(row.key))merged.set(row.key,row);
+      }
+    }
+    offers=[...merged.values()];
+    for(const row of offers){
+      if(/^grok-imagine-image|^(?:dreamina-)?seed(?:ream|edit)-/.test(row.id.toLowerCase()))row.outputs=["image"];
+      if(/^grok-imagine-video|^(?:dreamina-)?seedance-/.test(row.id.toLowerCase()))row.outputs=["video"];
+      if(/^grok-voice-transcribe-/.test(row.id.toLowerCase())){row.inputs=["audio"];row.outputs=["text"];}
+      else if(/^grok-voice-/.test(row.id.toLowerCase()))row.outputs=["audio"];
+      if(/^grok-embedding-/.test(row.id.toLowerCase()))row.outputs=["embedding"];
+    }
+  }
+  const supplement:Record<string,string>={google:"https://aistudio.google.com/docs/deprecations.md",openai:"https://developers.openai.com/api/docs/deprecations",byteplus:"https://docs.byteplus.com/en/docs/modelark/lts-mechanism"};
+  if(supplement[source.id])offers=applyLifecycle(source,offers,await getPage(supplement[source.id]));
+  if(source.id==="anthropic"){
+    const notes=await getPage("https://platform.claude.com/docs/en/release-notes/overview.md");
+    let date:string|undefined;
+    const byId=new Map(offers.map(row=>[row.id,row]));
+    for(const line of notes.body.split("\n")){
+      const heading=line.match(/^#{2,4}\s+(.+)$/);
+      if(heading)date=publishedDate(heading[1].trim())??date;
+      if(!date)continue;
+      const model=line.match(/(?:launched|released|introducing)[^`\n]{0,120}\(`(claude-[\w.-]+)`\)/i);
+      const row=model&&byId.get(model[1]);
+      if(row&&!row.listed){row.listed=date;row.listedUrl=notes.url;}
+    }
+  }
+  for(const row of offers){
+    const output=knownOutput(row.key);
+    if(output)row.outputs=[output];
+  }
+  return {offers, page};
+}

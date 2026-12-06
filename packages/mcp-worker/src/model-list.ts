@@ -135,7 +135,7 @@ export async function saveListSpecs(db: D1Database, registry: SirayaRegistry, ed
       throw new Error("Invalid or duplicate model edit.");
     }
     seen.add(id);
-    const fields = editableFields.filter(field => Object.hasOwn(values, field));
+    const fields = editableFields.filter(field => field !== "discount" && Object.hasOwn(values, field));
     if (!fields.length || fields.length !== Object.keys(values).length) throw new Error("Invalid model fields.");
 
     const patch: ManualValues = {};
@@ -147,7 +147,7 @@ export async function saveListSpecs(db: D1Database, registry: SirayaRegistry, ed
         }
         patch[field] = value;
       } else {
-        patch[field] = nullableNumber(value, field, field === "discount");
+        patch[field] = nullableNumber(value, field);
       }
     }
     const updates = fields.map(field => `'$.${field}', json_extract(excluded.values_json, '$.${field}')`).join(", ");
@@ -173,10 +173,9 @@ export async function importListSpecs(db: D1Database, value: unknown) {
     return db.prepare(`INSERT INTO model_list_specs (model_id,rpm,tpm,discount,baseline) VALUES (?,?,?,?,?)
       ON CONFLICT(model_id) DO UPDATE SET baseline=excluded.baseline,
       rpm=CASE WHEN edited=0 THEN excluded.rpm ELSE rpm END,
-      tpm=CASE WHEN edited=0 THEN excluded.tpm ELSE tpm END,
-      discount=CASE WHEN edited=0 THEN excluded.discount ELSE discount END`)
+      tpm=CASE WHEN edited=0 THEN excluded.tpm ELSE tpm END`)
       .bind(id, nullableNumber(row[10], "RPM"), nullableNumber(row[11], "TPM"),
-        nullableNumber(row[14], "discount", true), JSON.stringify(row));
+        null, JSON.stringify(row));
   });
   await db.batch(statements);
   return statements.length;

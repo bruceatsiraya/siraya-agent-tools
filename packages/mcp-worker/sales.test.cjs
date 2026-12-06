@@ -9,6 +9,8 @@ function setup(identity = null, quote = null) {
   const exports = {};
   new Function('require', 'exports', code)(name => name.includes('auth') ? {
     authenticateAdmin: async () => identity
+  } : name.includes('release') ? {
+    priceSettings: async () => ({floor: new Map([['model-id', 0.7]])})
   } : { headers: ['Model', 'Factor'], correctQuoteIdentity: cells=>cells }, exports);
   const writes = [];
   const env = { SIRAYA_METADATA: { prepare(sql) { return {
@@ -51,6 +53,6 @@ test('authenticated creation persists customer and emits an unguessable URL', as
   const s = setup({username:'sales',method:'session'});
   const res = await s.salesRoute(new Request('https://example.com/sales/quotes',{method:'POST',headers:{origin:'https://example.com'},body:JSON.stringify(body)}),s.env,async()=>rows);
   assert.equal(res.status,201); const {url} = await res.json();
-  assert.match(url,/\/quote\/[a-f0-9]{48}\//); assert.equal(decodeURIComponent(url.split('/').pop()),'客戶');
+  assert.match(url,/\/quote\/[a-f0-9]{48}$/);
   assert.equal(s.writes[0].args[1],'客戶'); assert.equal(JSON.parse(s.writes[0].args[6])[0][4],0.8);
 });

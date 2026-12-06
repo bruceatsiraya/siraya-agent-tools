@@ -1,0 +1,107 @@
+import { collect, getPage, visibleText, type Offer } from "./market-reader.js";
+import { verifyAccountAccess } from "./market-account-access.js";
+import { sourcesFor } from "./market-discovery.js";
+import { type MarketSource } from "./market-sources.js";
+
+export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string }
+function errorMessage(error: unknown) { return error instanceof Error ? error.message.slice(0,350) : "Scan failed"; }
+async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string, at:string, page:{url:string;body:string}) {
+  let text = visibleText(page.body);
+  if (kind === "api") {
+    const urls = [...new Set(Array.from(page.body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"")
+      .matchAll(/(?:href=["']|https?:\/\/)[^"'<> \n\\]+/g), m=>m[0].replace(/^href=["']/,""))
+      .filter(u=>/api|model|pricing|changelog|release|openapi/i.test(u)).map(u=>{
+        try{return new URL(u,page.url).href;}catch{return "";}
+      }).filter(u=>/^https:/.test(u)))].sort();
+    text = JSON.stringify({configuredApi:source.api ?? null, discoveredUrls:urls, documentation:text});
+  }
+  if (!text.trim()) throw Error("Empty "+kind+" document");
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),
+    x=>x.toString(16).padStart(2,"0")).join("");
+  const previous = await env.SIRAYA_METADATA.prepare("SELECT digest,url FROM market_documents WHERE source=? AND kind=? ORDER BY at DESC LIMIT 1")
+    .bind(source.id,kind).first<{digest:string;url:string}>();
+  if (previous?.digest !== digest || previous.url !== page.url) {
+    await env.SIRAYA_REGISTRY.put("market:document:"+digest,text);
+    await env.SIRAYA_METADATA.prepare("INSERT OR IGNORE INTO market_documents VALUES(?,?,?,?,?)")
+      .bind(source.id,kind,at,page.url,digest).run();
+  }
+}
+export async function auditSource(env:MarketEnv,source:MarketSource,at:string) {
+  const db=env.SIRAYA_METADATA;
+  try {
+    await documentSnapshot(env,source,"api",at,await getPage(source.docs));
+    await db.prepare("INSERT OR REPLACE INTO market_runs(source,kind,at,status) VALUES(?,'api',?,'ok')").bind(source.id,at).run();
+  } catch(error) {
+    await db.prepare("INSERT OR REPLACE INTO market_runs(source,kind,at,status,detail) VALUES(?,'api',?,'failed',?)")
+      .bind(source.id,at,errorMessage(error)).run();
+  }
+}
+const upsert = "INSERT INTO market_offers(source,id,model_key,payload,first_seen,last_seen,baseline) "+
+  "SELECT ?,json_extract(value,'$.id'),json_extract(value,'$.key'),value,?,?, "+
+  "NOT EXISTS (SELECT 1 FROM market_runs WHERE source=? AND kind='catalog' AND status='ok') FROM json_each(?) WHERE true "+
+  "ON CONFLICT(source,id) DO UPDATE SET model_key=excluded.model_key,payload=excluded.payload,last_seen=excluded.last_seen "+
+  "WHERE excluded.last_seen>market_offers.last_seen";
+export async function persistCatalog(db:D1Database,source:string,at:string,offers:Offer[]) {
+  if (!offers.length) throw Error("Empty catalogue");
+  const last=await db.prepare("SELECT count FROM market_runs WHERE source=? AND kind='catalog' AND status='ok' ORDER BY at DESC LIMIT 1")
+    .bind(source).first<{count:number}>();
+  if(last && offers.length < last.count / 2) throw Error("Catalogue shrank by more than half; retained previous snapshot");
+  const statements:D1PreparedStatement[]=[];
+  for(let i=0;i<offers.length;i+=15) statements.push(db.prepare(upsert).bind(source,at,at,source,JSON.stringify(offers.slice(i,i+15))));
+  statements.push(db.prepare("INSERT OR IGNORE INTO market_runs(source,at,kind,status,count) VALUES(?,?,'catalog','ok',?)").bind(source,at,offers.length));
+  await db.batch(statements);
+}
+export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
+  let page: Awaited<ReturnType<typeof getPage>> | undefined;
+  try {
+    const data = await collect(source);
+    page = data.page;
+    const access=await verifyAccountAccess(env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
+    await persistCatalog(env.SIRAYA_METADATA,source.id,at,data.offers);
+    if(access)await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count,detail) VALUES(?,?,'account',?,?,?)")
+      .bind(source.id,at,access.status,access.count,access.detail).run();
+  } catch(error) {
+    await env.SIRAYA_METADATA.prepare("INSERT OR IGNORE INTO market_runs(source,at,kind,status,detail) VALUES(?,?,'catalog','failed',?)")
+      .bind(source.id,at,errorMessage(error)).run();
+  }
+  // Structured aggregator prices are already versioned with the offers.
+  if (source.id==="openrouter" || source.id==="infron") return;
+  try {
+    const prices = page && source.page===source.pricing ? page : await getPage(source.pricing);
+    await documentSnapshot(env,source,"pricing",at,prices);
+    if(source.id==="kling")await documentSnapshot(env,source,"pricing-image",at,await getPage("https://kling.ai/document-api/pricing/base/image.md"));
+    await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status) VALUES(?,?,'pricing','ok')")
+      .bind(source.id,at).run();
+  } catch(error) {
+    await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,detail) VALUES(?,?,'pricing','failed',?)")
+      .bind(source.id,at,errorMessage(error)).run();
+  }
+}
+export async function marketTick(env:MarketEnv,time:number) {
+  const date=new Date(time), at=date.toISOString();
+  // Each slot runs once per hour. Additional sources share slots.
+  const slot=Math.floor(date.getUTCMinutes()/4);
+  const marketSources=await sourcesFor(env.SIRAYA_METADATA);
+  for(let i=slot;i<marketSources.length;i+=15) {
+    const source=marketSources[i];
+    await scanSource(env,source,at);
+    if(date.getUTCHours()===18 || !await env.SIRAYA_METADATA.prepare("SELECT 1 FROM market_runs WHERE source=? AND kind='api' LIMIT 1").bind(source.id).first()) {
+      await auditSource(env,source,at);
+    }
+  }
+}
+
+export async function logRouterSnapshot(db:D1Database, time:number, load:()=>Promise<{models:{id:string}[]}>) {
+  const at=new Date(time).toISOString();
+  try {
+    const ids=[...new Set((await load()).models.map(m=>m.id))].sort();
+    if(!ids.length)throw Error("Empty Router catalogue");
+    const payload=JSON.stringify(ids);
+    await db.batch([
+      db.prepare("INSERT OR IGNORE INTO market_router_snapshots SELECT ?,? WHERE COALESCE((SELECT model_ids FROM market_router_snapshots ORDER BY at DESC LIMIT 1),'')<>?").bind(at,payload,payload),
+      db.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count) VALUES('siraya',?,'router','ok',?)").bind(at,ids.length)
+    ]);
+  } catch(error) {
+    await db.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,detail) VALUES('siraya',?,'router','failed',?)").bind(at,errorMessage(error)).run();
+  }
+}

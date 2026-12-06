@@ -3,8 +3,9 @@ import { salesEditor, salesEditorScript, salesEditorStyles } from './sales-edito
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
+import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
-interface Quote { version:number; status:string; created_by:string; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string }
+interface Quote { version:number; status:string; created_by:string; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'content-type':'application/json','cache-control':'no-store'}});
 export function validateQuote(input: unknown, rows: Rows) {
@@ -17,7 +18,16 @@ export function validateQuote(input: unknown, rows: Rows) {
   });
   return {customer:b.customer.trim(), days:b.days, note:b.note.trim(), cells};
 }
-export async function salesRoute(request: Request, env: AuthEnv, loadRows: () => Promise<Rows>): Promise<Response> {
+function pricingSnapshot(cells: Cell[][], rows: Rows, limits: Record<string, number>) {
+  const byId = new Map(rows.map(row => [row.cells[3], row]));
+  return JSON.stringify(cells.map(item => {
+    const row = byId.get(item[3]);
+    const factor = row?.cells[4] ?? 1;
+    return [item[3], factor, limits[String(item[3])] ?? factor];
+  }));
+}
+
+export async function salesRoute(request: Request, env: AuthEnv, loadRows: (includePrivate?: boolean) => Promise<Rows>): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname.startsWith('/quote/')) {
     if (request.method !== 'GET') return json({error:'method_not_allowed'},405);
@@ -33,51 +43,106 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: () =>
   if (request.method !== 'GET' && identity.method === 'session' && request.headers.get('origin') !== url.origin) return json({error:'invalid_origin'},403);
   const db=env.SIRAYA_METADATA;
   const product=identity.pricing_role==='product';
-  const floors=async()=>Object.fromEntries((await db.prepare('SELECT * FROM sales_floors').all<{model_id:string;factor:number}>()).results.map(r=>[r.model_id,r.factor]));
-  if(request.method==='POST' && ['/sales/templates','/sales/floors','/sales/retire'].includes(url.pathname)){
+  if (identity.pricing_role === 'technical') return json({error:'sales_or_pm_required'},403);
+  const floors=async()=>Object.fromEntries((await priceSettings(db)).floor);
+  const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
+  if (request.method === 'POST' && policyReview) {
+    if (!product || identity.method !== 'session') return json({error:'PM account required'},403);
+    const body = await request.json().catch(() => null) as {note?: unknown} | null;
+    const approved = policyReview[2] === 'approve';
+    const note = typeof body?.note === 'string' ? body.note.trim() : '';
+    if ((!approved && !note) || note.length > 2000) return json({error:'Enter a reason up to 2000 characters'},400);
+    const result = await reviewPricePolicy(db, policyReview[1], identity.username, approved ? 'approved' : 'returned', note);
+    return result.meta.changes ? json({ok:true}) : json({error:'Review requires another PM and a pending proposal'},409);
+  }
+  if(request.method==='POST' && ['/sales/templates','/sales/floors','/sales/public-prices','/sales/retire'].includes(url.pathname)){
     if(!product) return json({error:'PM approval access required'},403);
     try{
-      const body=await request.json() as {name:string;items:unknown;id:number};
+      const body=await request.json() as {name:string;items:unknown;id:number;effectiveAt?: string};
       if(url.pathname==='/sales/retire') await db.prepare('UPDATE sales_templates SET retired=1 WHERE id=?').bind(body.id).run();
       else {
-        const rows=await loadRows();
+        const rows=await loadRows(url.pathname !== '/sales/templates');
         const items=validateQuote({customer:'Configure',days:1,note:'',items:body.items},rows).cells.map(c=>({id:String(c[3]),factor:Number(c[4])}));
         if(url.pathname==='/sales/templates'){
           const name=body.name.trim();
           if(!name || name.length>100) throw Error('Enter a template name (up to 100 characters)');
           await db.prepare('INSERT INTO sales_templates(name,version,items_json,author) SELECT ?,COALESCE(MAX(version),0)+1,?,? FROM sales_templates WHERE name=?').bind(name,JSON.stringify(items),identity.username,name).run();
         }else{
-          const bases=new Map(rows.map(r=>[String(r.cells[3]),typeof r.cells[4]==='number'?r.cells[4]:1]));
-          if(items.some(i=>i.factor>bases.get(i.id)!)) throw Error('Sales floors cannot exceed platform defaults');
-          await db.batch(items.map(i=>db.prepare('INSERT INTO sales_floors VALUES (?,?) ON CONFLICT(model_id) DO UPDATE SET factor=excluded.factor').bind(i.id,i.factor)));
+          const kind = url.pathname === '/sales/floors' ? 'floor' : 'public';
+          const effective = body.effectiveAt ? new Date(body.effectiveAt) : new Date();
+          if (!Number.isFinite(effective.getTime()) || (body.effectiveAt && !body.effectiveAt.endsWith('Z'))) {
+            throw Error('Enter an effective date as a UTC timestamp.');
+          }
+          if (kind === 'public' && items.some(item => item.factor === 0)) throw Error('Public prices must be greater than zero.');
+          await db.prepare('INSERT INTO price_policies(items_json,effective_at,created_by,created_at) VALUES(?,?,?,?)')
+            .bind(JSON.stringify(items.map(item => ({...item,kind}))),effective.toISOString(),identity.username,new Date().toISOString()).run();
+          return json({status:'pending'},202);
         }
       }
       return json({ok:true});
     }catch(e){return json({error:e instanceof Error?e.message:'Invalid settings'},400)}
   }
-  const action=url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})\/(approve|revise)$/);
+  const action=url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})\/(approve|return|revise)$/);
   if(action){
     const q=await db.prepare('SELECT * FROM sales_quotes WHERE id=?').bind(action[1]).first<Quote>();
     if(!q || (!product && q.created_by!==identity.username)) return json({error:'Quote not found'},404);
-    if(action[2]==='revise' && request.method==='GET') return json({customer:q.customer,note:q.note,days:Math.round((Date.parse(q.expires_at)-Date.parse(q.created_at))/86400000),items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id});
+    if(action[2]==='revise' && request.method==='GET' && !product) return json({customer:q.customer,note:q.note,days:Math.round((Date.parse(q.expires_at)-Date.parse(q.created_at))/86400000),items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id});
+    if(action[2]==='return' && product && request.method==='POST'){
+      const body = await request.json().catch(() => null) as {note?: unknown} | null;
+      const note = typeof body?.note === 'string' ? body.note.trim() : '';
+      if (!note || note.length > 2000) return json({error:'Enter a return reason up to 2000 characters'},400);
+      const result = await db.prepare("UPDATE sales_quotes SET status='returned',review_note=?,approved_by=?,approved_at=? WHERE id=? AND status='pending' AND revoked=0")
+        .bind(note,identity.username,new Date().toISOString(),q.id).run();
+      return result.meta.changes?json({ok:true}):json({error:'This version changed'},409);
+    }
     if(action[2]==='approve' && product && request.method==='POST'){
       const now=new Date().toISOString();
+      if (q.created_by === identity.username) return json({error:'A different account must review this quote'},403);
+      const rows = await loadRows();
+      const quoted = JSON.parse(q.rows_json) as Cell[][];
+      const available = new Map(rows.map(row => [row.cells[3],row]));
+      if ((q.pricing_snapshot && q.pricing_snapshot !== pricingSnapshot(quoted, rows, await floors())) || quoted.some(cells => {
+        const row = available.get(cells[3]);
+        return !row || (row.officialPrice ? priceSummary(row.officialPrice) : undefined) !== cells[headers.length];
+      })) return json({error:'Model availability or billing changed. Return this version for revision.'},409);
       const result=await db.prepare("UPDATE sales_quotes SET status='issued',approved_by=?,approved_at=? WHERE id=? AND status='pending' AND revoked=0 AND expires_at>?").bind(identity.username,now,q.id,now).run();
       return result.meta.changes?json({ok:true}):json({error:'This version changed or expired'},409);
     }
     return json({error:'PM approval access required'},403);
   }
   if (url.pathname === '/sales' && request.method === 'GET') {
-    const rows = await loadRows();
+    const rows = await loadRows(product);
     const saved = await db.prepare('SELECT * FROM sales_quotes WHERE (? OR created_by=?) ORDER BY created_at DESC LIMIT 100').bind(Number(product),identity.username).all<Quote>();
     const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string}>()).results;
-    return page('Sales quote builder', `${salesEditor(rows, identity.username, await floors(), templates, product)}<details><summary>Recent quotes</summary><section><p>Quotes keep their original pricing. Create a new quote to change prices.</p><div class="scroll"><table><thead><tr><th>Customer</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${saved.results.map(q=>`<tr><td data-no-translate>${esc(q.customer)} · v${q.version}</td><td>${esc(q.expires_at.slice(0,10))}</td><td>${q.revoked ? 'Revoked' : q.expires_at <= new Date().toISOString() ? 'Expired' : q.status==='pending'?'Awaiting approval':'Active'}</td><td><button data-revise="${q.id}">Create revision</button> ${q.status==='pending'?`<details><summary>Review details</summary>${esc(q.note)}${table(headers,JSON.parse(q.rows_json))}</details>${product&&!q.revoked?`<button data-approve="${q.id}">Approve this version</button>`:''}`:''} ${!q.revoked ? `${q.status==='issued'?`<a href="/quote/${q.id}/${encodeURIComponent(q.customer)}" target="_blank" rel="noopener">View</a>`:''} <button type="button" data-revoke="${q.id}">Revoke</button>` : '—'}</td></tr>`).join('')}</tbody></table></div></section></details><script>${salesEditorScript}</script>`);
+    const policies = product ? await pricePolicyList(db) : [];
+    const policyPanel = product ? `<section><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
+      `<tr><td>#${policy.id} · ${esc(policy.created_by)}<details><summary>Proposed factors</summary><pre>${esc(JSON.stringify(JSON.parse(policy.items_json), null, 2))}</pre></details></td>
+      <td>${esc(policy.effective_at)}</td><td>${esc(policy.status)} ${esc(policy.reviewed_by)} ${esc(policy.review_note)}</td>
+      <td>${policy.status === 'pending' && policy.created_by !== identity.username ? `<button data-policy-approve="${policy.id}">Approve</button> <button data-policy-return="${policy.id}">Return</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>` : '';
+    const history = saved.results.map(q => {
+      const live = !q.revoked && q.expires_at > new Date().toISOString();
+      const status = q.revoked ? 'Revoked' : !live ? 'Expired' : ({pending:'Awaiting approval',returned:'Returned',issued:'Active'})[q.status] ?? q.status;
+      return `<tr><td data-no-translate>${esc(q.customer)} · v${q.version}</td><td>${esc(q.expires_at.slice(0,10))}</td><td>${esc(status)} ${esc(q.review_note)}</td><td>
+        ${!product ? `<button data-revise="${q.id}">Create revision</button>` : ''}
+        ${q.status === 'pending' ? `<details><summary>Review details</summary><p>${esc(q.discount_reason)}</p><p>${esc(q.note)}</p>${table(headers,JSON.parse(q.rows_json))}</details>
+        ${product && live ? `<button data-approve="${q.id}">Approve this version</button> <button data-return="${q.id}">Return</button>` : ''}` : ''}
+        ${live && q.status === 'issued' ? `<a href="/quote/${q.id}" target="_blank" rel="noopener">View</a>` : ''}
+        ${!product && !q.revoked ? `<button type="button" data-revoke="${q.id}">Revoke</button>` : ''}</td></tr>`;
+    }).join('');
+    return page('Pricing management', `${salesEditor(rows, identity.username, await floors(), templates, product)}${policyPanel}
+      <details open><summary>Recent quotes</summary><section><div class="scroll"><table><thead><tr><th>Customer</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${history}</tbody></table></div></section></details><script>${salesEditorScript}</script>`);
   }
   if (url.pathname === '/sales/quotes' && request.method === 'POST') {
+    if (product) return json({error:'Sales account required'},403);
     let q,parent:Quote|null=null,templateId:number|null=null,pending=false;
+    let reason = '';
+    let terms = '';
     try { const text = await request.text(); if(text.length>150000) throw new Error('Content is too long'); const input=JSON.parse(text), rows=await loadRows(); q=validateQuote(input,rows);
       const limits=await floors(), bases=new Map(rows.map(r=>[String(r.cells[3]),typeof r.cells[4]==='number'?r.cells[4]:1]));
       pending=q.cells.some(c=>Number(c[4])===0 || Number(c[4])<(limits[String(c[3])]??bases.get(String(c[3]))!));
+      terms = pricingSnapshot(q.cells, rows, limits);
+      reason = typeof input.discountReason === 'string' ? input.discountReason.trim() : '';
+      if (reason.length > 2000 || (pending && !reason)) throw Error('Enter an internal discount reason and estimated usage (up to 2000 characters).');
       if(input.parentId){
         parent=await db.prepare('SELECT * FROM sales_quotes WHERE id=?').bind(input.parentId).first<Quote>();
         if(!parent || (!product && parent.created_by!==identity.username) || parent.customer!==q.customer) throw Error('Revisions require the same customer and access to the original quote');
@@ -89,13 +154,17 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: () =>
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
     const created = new Date(); const expires = new Date(created.getTime()+q.days*86400000);
     try {
-      await db.prepare('INSERT INTO sales_quotes (id,customer,created_by,created_at,expires_at,note,rows_json,parent_id,version,status,template_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(id,q.customer,parent?.created_by??identity.username,created.toISOString(),expires.toISOString(),q.note,JSON.stringify(q.cells),parent?.id??null,(parent?.version??0)+1,pending?'pending':'issued',templateId).run();
+      await db.prepare('INSERT INTO sales_quotes (id,customer,created_by,created_at,expires_at,note,rows_json,parent_id,version,status,template_id,discount_reason,pricing_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(id,q.customer,identity.username,created.toISOString(),expires.toISOString(),q.note,JSON.stringify(q.cells),parent?.id??null,(parent?.version??0)+1,pending?'pending':'issued',templateId,pending ? reason : null,terms).run();
     }catch(e){if(parent && String(e).includes('UNIQUE')) return json({error:'A newer version exists. Revise the latest version.'},409);throw e}
     if(pending) return json({status:'pending',id},202);
-    return json({url:url.origin+'/quote/'+id+'/'+encodeURIComponent(q.customer)},201);
+    return json({url:url.origin+'/quote/'+id},201);
   }
   const match = url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})$/);
-  if (match && request.method === 'DELETE') { await env.SIRAYA_METADATA.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND (? OR created_by=?)').bind(match[1],Number(product),identity.username).run(); return json({ok:true}); }
+  if (match && request.method === 'DELETE') {
+    if (product) return json({error:'Sales account required'},403);
+    const result = await db.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND created_by=?').bind(match[1],identity.username).run();
+    return result.meta.changes ? json({ok:true}) : json({error:'Quote not found'},404);
+  }
   return json({error:'not_found'},404);
 }
 function table(names: string[], cells: Cell[][]) {
@@ -105,6 +174,6 @@ function table(names: string[], cells: Cell[][]) {
   }
   return `<div class="scroll"><table><thead><tr>${names.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${cells.map(row=>`<tr>${row.map(c=>`<td data-no-translate style="white-space:pre-line">${esc(c ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;}
 function page(title: string, body: string, status=200) {
-  const internal = title === "Sales quote builder";
+  const internal = title === "Pricing management";
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} | SIRAYA</title><style>*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#182b45;font:16px/1.6 system-ui,sans-serif}main{max-width:1440px;margin:auto;padding:32px clamp(18px,4vw,64px)}header{background:#102943;color:white;padding:18px 4vw;font-weight:750;letter-spacing:.12em}h1{font-size:clamp(28px,4vw,44px);line-height:1.25;letter-spacing:-.03em}h2{font-size:22px;margin:0 0 8px}p{color:#52647b}section{background:white;border:1px solid #dce3ed;border-radius:14px;padding:24px;margin:24px 0}nav,.tools{display:flex;gap:16px;align-items:center;flex-wrap:wrap}nav{margin-bottom:28px}.tag{color:#146960;font-weight:700;letter-spacing:.1em}.grid{display:grid;grid-template-columns:2fr 1fr;gap:20px}.wide{grid-column:1/-1}label{display:block;font-weight:600}input,textarea,button{font:inherit;padding:10px 12px;border:1px solid #b7c5d6;border-radius:7px;color:inherit}label input,textarea{display:block;width:100%;margin-top:6px}textarea{height:90px}input[type=checkbox]{width:20px;height:20px;accent-color:#15736a}button{cursor:pointer;background:white}.primary{background:#116d63;color:white;border-color:#116d63}button:disabled{opacity:.6}a{color:#146b98}small{display:block;color:#607189}.scroll{overflow:auto;margin:20px 0}.models{max-height:480px}table{border-collapse:collapse;width:100%;white-space:nowrap}td,th{text-align:left;border-bottom:1px solid #e0e6ee;padding:12px}th{position:sticky;top:0;background:#edf2f7}td input.factor{width:115px}#link{width:100%}[hidden]{display:none!important}@media(max-width:650px){.grid{grid-template-columns:1fr}section{padding:16px}}@media print{button,nav{display:none}section{border:0;padding:0}.scroll{overflow:visible}table{white-space:normal;font-size:10px}main{padding:0}}${siteStyles}${internal ? salesEditorStyles : ''}</style></head><body class="${internal ? 'site-app' : 'customer-quote'}">${internal ? siteSidebar("/sales") : '<header>SIRAYA Model Router</header>'}<main id="site-main">${body}</main></body></html>`,{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
 }

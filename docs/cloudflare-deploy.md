@@ -92,14 +92,11 @@ npx.cmd wrangler@latest secret put SIRAYA_API_KEY --config packages/mcp-worker/w
 npx.cmd wrangler@latest secret put ADMIN_TOKEN --config packages/mcp-worker/wrangler.toml
 ```
 
-## 4. Deploy Manually (Recovery Only)
+## 4. Deploy through GitHub Actions
 
-Normal production deployments use GitHub Actions. Run this command only for
-recovery when GitHub Actions is unavailable:
-
-```bash
-npx wrangler@latest deploy --config packages/mcp-worker/wrangler.toml
-```
+Merge the change into `main` and monitor the deployment workflow. To redeploy
+the current `main`, run **Deploy SIRAYA MCP to Cloudflare** from the Actions tab.
+The workflow applies pending production D1 migrations before deploying the Worker.
 
 ## 5. Verify
 

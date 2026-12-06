@@ -48,11 +48,14 @@ test('cached guesses are rechecked and stored manual confirmation survives resca
 });
 test('the platform scheduled sync fetches, checks and persists newly discovered models',async()=>{
   const previousFetch=global.fetch;const storage=new Map();const requests=[];
+  let baseline = null;
   global.fetch=async input=>{const url=String(input);requests.push(url);if(url==='https://scanner.test/v1/models')return new Response(JSON.stringify({data:[{id:'brand-new-generator',owned_by:'openai'},{id:'SIRAYA-Seedance-2.7-flash',owned_by:'openai'},{id:'gemini-99-new-mode',owned_by:'openai'}]}),{headers:{'content-type':'application/json'}});return new Response('Unavailable',{status:503})};
   const env={
     SIRAYA_API_KEY:'test-only-key',SIRAYA_BASE_URL:'https://scanner.test/v1',
     SIRAYA_REGISTRY:{get:async key=>storage.has(key)?JSON.parse(storage.get(key)):null,put:async(key,value)=>{storage.set(key,value)}},
-    SIRAYA_METADATA:{prepare(){return{bind(){return this},all:async()=>({results:[]}),first:async()=>null,run:async()=>({})}}}
+    SIRAYA_METADATA:{prepare(sql){let value;return{bind(input){value=input;return this},all:async()=>({results:[]}),
+      first:async()=>sql.includes('model_release_baseline')?baseline:null,
+      run:async()=>{if(sql.startsWith('INSERT OR IGNORE INTO model_release_baseline')) baseline ??= {model_ids:value};return {};}}}}
   };
   try{
     const tasks=[];await worker.scheduled({cron:'0 18 * * *'},env,{waitUntil:p=>tasks.push(p)});await Promise.all(tasks);
