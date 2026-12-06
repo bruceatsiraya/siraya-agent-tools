@@ -8,7 +8,7 @@ const code = ts.transpileModule(fs.readFileSync(__dirname + '/src/sales.ts', 'ut
 function setup(identity = null, quote = null) {
   const exports = {};
   new Function('require', 'exports', code)(name => name.includes('auth') ? {
-    authenticateAdmin: async () => identity
+    authenticateAdmin: async () => identity && {pricing_role:'sales',...identity}
   } : name.includes('release') ? {
     priceSettings: async () => ({floor: new Map([['model-id', 0.7]])})
   } : { headers: ['Model', 'Factor'], correctQuoteIdentity: cells=>cells }, exports);

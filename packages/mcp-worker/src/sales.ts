@@ -42,8 +42,10 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
   if (!identity) return request.method === 'GET' && url.pathname === '/sales' ? Response.redirect(url.origin+'/admin',302) : json({error:'unauthorized'},401);
   if (request.method !== 'GET' && identity.method === 'session' && request.headers.get('origin') !== url.origin) return json({error:'invalid_origin'},403);
   const db=env.SIRAYA_METADATA;
-  const product=identity.pricing_role==='product';
-  if (identity.pricing_role === 'technical') return json({error:'sales_or_pm_required'},403);
+  const superAdmin = identity.pricing_role === 'superadmin';
+  const product = identity.pricing_role === 'product' || superAdmin;
+  const canQuote = identity.pricing_role === 'sales' || superAdmin;
+  if (!product && !canQuote) return json({error:'sales_or_pm_required'},403);
   const floors=async()=>Object.fromEntries((await priceSettings(db)).floor);
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
@@ -86,7 +88,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
   if(action){
     const q=await db.prepare('SELECT * FROM sales_quotes WHERE id=?').bind(action[1]).first<Quote>();
     if(!q || (!product && q.created_by!==identity.username)) return json({error:'Quote not found'},404);
-    if(action[2]==='revise' && request.method==='GET' && !product) return json({customer:q.customer,note:q.note,days:Math.round((Date.parse(q.expires_at)-Date.parse(q.created_at))/86400000),items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id});
+    if(action[2]==='revise' && request.method==='GET' && canQuote) return json({customer:q.customer,note:q.note,days:Math.round((Date.parse(q.expires_at)-Date.parse(q.created_at))/86400000),items:(JSON.parse(q.rows_json) as Cell[][]).map(c=>({id:c[3],factor:c[4]})),templateId:q.template_id});
     if(action[2]==='return' && product && request.method==='POST'){
       const body = await request.json().catch(() => null) as {note?: unknown} | null;
       const note = typeof body?.note === 'string' ? body.note.trim() : '';
@@ -111,7 +113,8 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
     return json({error:'PM approval access required'},403);
   }
   if (url.pathname === '/sales' && request.method === 'GET') {
-    const rows = await loadRows(product);
+    const pricingMode = product && (!canQuote || url.searchParams.get('mode') === 'pricing');
+    const rows = await loadRows(pricingMode);
     const saved = await db.prepare('SELECT * FROM sales_quotes WHERE (? OR created_by=?) ORDER BY created_at DESC LIMIT 100').bind(Number(product),identity.username).all<Quote>();
     const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string}>()).results;
     const policies = product ? await pricePolicyList(db) : [];
@@ -123,17 +126,18 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
       const live = !q.revoked && q.expires_at > new Date().toISOString();
       const status = q.revoked ? 'Revoked' : !live ? 'Expired' : ({pending:'Awaiting approval',returned:'Returned',issued:'Active'})[q.status] ?? q.status;
       return `<tr><td data-no-translate>${esc(q.customer)} · v${q.version}</td><td>${esc(q.expires_at.slice(0,10))}</td><td>${esc(status)} ${esc(q.review_note)}</td><td>
-        ${!product ? `<button data-revise="${q.id}">Create revision</button>` : ''}
+        ${canQuote ? `<button data-revise="${q.id}">Create revision</button>` : ''}
         ${q.status === 'pending' ? `<details><summary>Review details</summary><p>${esc(q.discount_reason)}</p><p>${esc(q.note)}</p>${table(headers,JSON.parse(q.rows_json))}</details>
         ${product && live ? `<button data-approve="${q.id}">Approve this version</button> <button data-return="${q.id}">Return</button>` : ''}` : ''}
         ${live && q.status === 'issued' ? `<a href="/quote/${q.id}" target="_blank" rel="noopener">View</a>` : ''}
-        ${!product && !q.revoked ? `<button type="button" data-revoke="${q.id}">Revoke</button>` : ''}</td></tr>`;
+        ${canQuote && !q.revoked ? `<button type="button" data-revoke="${q.id}">Revoke</button>` : ''}</td></tr>`;
     }).join('');
-    return page('Pricing management', `${salesEditor(rows, identity.username, await floors(), templates, product)}${policyPanel}
+    const switchMode = superAdmin ? `<p><a href="${pricingMode ? '/sales' : '/sales?mode=pricing'}">${pricingMode ? 'Open quote workbench' : 'Open catalog pricing workbench'}</a></p>` : '';
+    return page('Pricing management', `${switchMode}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
       <details open><summary>Recent quotes</summary><section><div class="scroll"><table><thead><tr><th>Customer</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${history}</tbody></table></div></section></details><script>${salesEditorScript}</script>`);
   }
   if (url.pathname === '/sales/quotes' && request.method === 'POST') {
-    if (product) return json({error:'Sales account required'},403);
+    if (!canQuote) return json({error:'Sales account required'},403);
     let q,parent:Quote|null=null,templateId:number|null=null,pending=false;
     let reason = '';
     let terms = '';
@@ -161,8 +165,8 @@ export async function salesRoute(request: Request, env: AuthEnv, loadRows: (incl
   }
   const match = url.pathname.match(/^\/sales\/quotes\/([a-f0-9]{48})$/);
   if (match && request.method === 'DELETE') {
-    if (product) return json({error:'Sales account required'},403);
-    const result = await db.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND created_by=?').bind(match[1],identity.username).run();
+    if (!canQuote) return json({error:'Sales account required'},403);
+    const result = await db.prepare('UPDATE sales_quotes SET revoked=1 WHERE id=? AND (? OR created_by=?)').bind(match[1],Number(superAdmin),identity.username).run();
     return result.meta.changes ? json({ok:true}) : json({error:'Quote not found'},404);
   }
   return json({error:'not_found'},404);

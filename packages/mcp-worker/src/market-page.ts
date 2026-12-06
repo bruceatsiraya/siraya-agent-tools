@@ -313,7 +313,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   const url=new URL(request.url), params=url.searchParams;
   const user=await authenticateAdmin(request,env);
   if(!user)return Response.redirect(url.origin+"/admin",302);
-  const write=user.pricing_role==="product", db=env.SIRAYA_METADATA;
+  const write=user.pricing_role==="product"||user.pricing_role==="superadmin", db=env.SIRAYA_METADATA;
   if(request.method==="POST"){
     if(!write || user.method==="session" && request.headers.get("origin")!==url.origin)return new Response("Forbidden",{status:403});
     const data=await request.formData(), action=data.get("action"), at=new Date().toISOString();
