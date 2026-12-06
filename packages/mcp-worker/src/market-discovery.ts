@@ -10,7 +10,7 @@ const pricingPath=/(?:^|[/_-])(?:pricing|credits|pay-as-you-go)(?:[/.?#_-]|$)/i;
 
 function marketSource(definition:Definition):MarketSource {
   const domain=definition.domain;
-  return {...definition,
+  return {...definition,removable:true,
     ...(definition.documentedIds?{pattern:documentedIds}:{links:modelLinks}),
     ...(domain?{read:(address:string)=>reader(domain)(address)}:{})
   };
@@ -26,7 +26,14 @@ export async function sourcesFor(db:D1Database):Promise<MarketSource[]> {
     const definition=JSON.parse(row.definition) as Definition;
     if(!sources.has(definition.id))sources.set(definition.id,marketSource(definition));
   }
-  return [...sources.values()];
+  const controls=await db.prepare("SELECT source,status FROM market_source_controls").all<{source:string;status:string}>();
+  const status=new Map(controls.results.map(row=>[row.source,row.status]));
+  return [...sources.values()].filter(source=>status.get(source.id)!=="deleted")
+    .map(source=>({...source,disabled:status.get(source.id)==="disabled"}));
+}
+
+export async function sourceAcceptsScan(db:D1Database,source:string,at:string) {
+  return !await db.prepare("SELECT 1 FROM market_source_controls WHERE source=? AND (status<>'active' OR updated>?)").bind(source,at).first();
 }
 
 interface Provider{name:string;slug:string;privacy_policy_url?:string;terms_of_service_url?:string}
@@ -227,7 +234,7 @@ async function inspect(origin:string,provider?:Provider) {
   }
   throw Error("Official website found at "+homeOrigin+"; catalogue has no readable model identifiers");
 }
-export async function discover(db:D1Database,name:string,env:DiscoveryEnv):Promise<MarketSource|undefined> {
+export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:string):Promise<MarketSource|undefined> {
   try{
     if(isKlingRequest(name)){
       await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind("Enabled as Kling AI",name).run();
@@ -263,8 +270,12 @@ export async function discover(db:D1Database,name:string,env:DiscoveryEnv):Promi
         const existing=await db.prepare("SELECT definition FROM market_source_requests WHERE definition IS NOT NULL AND (json_extract(definition,'$.domain')=? OR json_extract(definition,'$.id')=?) ORDER BY requested LIMIT 1")
           .bind(definition.domain,definition.id).first<{definition:string}>();
         if(existing)definition.id=(JSON.parse(existing.definition) as Definition).id;
-        await db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=?")
-          .bind(JSON.stringify(definition),"Enabled as "+definition.name+" ("+definition.domain+")",name).run();
+        await db.batch([
+          db.prepare("UPDATE market_source_requests SET definition=?,detail=? WHERE name=? AND NOT EXISTS (SELECT 1 FROM market_source_controls WHERE source=? AND status='deleted' AND updated>=?)")
+            .bind(JSON.stringify(definition),"Discovered "+definition.name+" ("+definition.domain+")",name,definition.id,at),
+          db.prepare("UPDATE market_source_controls SET status='active',updated=? WHERE source=? AND status='deleted' AND updated<?")
+            .bind(at,definition.id,at)
+        ]);
         return marketSource(definition);
       }catch(reason){error=reason;}
     }

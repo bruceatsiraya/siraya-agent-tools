@@ -2,7 +2,7 @@ import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import { identity, knownOutput, type Offer } from "./market-reader.js";
-import { sourcesFor, discover, isKlingRequest } from "./market-discovery.js";
+import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -167,13 +167,18 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
   const marketSources=await sourcesFor(db);
   const runs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_runs) WHERE n=1").all<Run>()).results;
   const docs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_documents) WHERE n<=2").all<Doc>()).results;
-  const requests=(await db.prepare("SELECT name,requested,detail FROM market_source_requests ORDER BY requested DESC").all<{name:string;requested:string;detail:string}>()).results;
+  const requests=(await db.prepare("SELECT name,requested,detail,json_extract(definition,'$.id') AS source FROM market_source_requests ORDER BY requested DESC").all<{name:string;requested:string;detail:string;source:string|null}>()).results;
+  const disabled=new Set(marketSources.filter(source=>source.disabled).map(source=>source.id));
   const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>aggregators.has(s.id)===isAggregator).map(s=>{
     const runsFor=runs.filter(r=>r.source===s.id);
-    return [esc(s.name),[link(s.page,"Catalogue"),link(s.pricing,"Pricing"),link(s.docs,"API documentation"),s.api?'<code>'+esc(s.api)+'</code>':'Public web'].join('<br>'),
+    const hidden='<input type="hidden" name="source" value="'+esc(s.id)+'">';
+    const actions=s.disabled?form("enable",hidden,"Enable"):form("scan",hidden,"Rescan")+form("disable",hidden,"Disable");
+    const remove=s.removable?'<details><summary>Delete</summary><p>Delete this source, its discovery requests, and its scan history?</p>'+
+      form("delete",hidden,"Delete source")+'</details>':"";
+    return [esc(s.name)+(s.disabled?'<br><span class="muted">Disabled</span>':""),[link(s.page,"Catalogue"),link(s.pricing,"Pricing"),link(s.docs,"API documentation"),s.api?'<code>'+esc(s.api)+'</code>':'Public web'].join('<br>'),
       runsFor.map(r=>esc([r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · "))).join('<br>')||"Awaiting first scan",
       docs.filter(d=>d.source===s.id).map(d=>link(parameter("snapshot",d.digest),d.kind+" · "+d.at)).join("<br>"),
-      write?form("scan",'<input type="hidden" name="source" value="'+s.id+'">',"Rescan"):""];
+      write?actions+remove:""];
   }));
   const rescanAll=write?`<button type="button" id="rescan-all">Rescan all</button> <span id="rescan-progress" role="status"></span>
     <script>
@@ -197,7 +202,11 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
       };
     </script>`:"";
   return layout('<h2>Sources and scan history</h2>'+rescanAll+'<h3>Original providers</h3>'+sourceTable(false)+'<h3>Aggregators</h3>'+sourceTable(true)+(write?form("request",'<label>Provider name or official website <input name="name" maxlength="240" required></label>',"Discover source"):"")+
-    requests.map(r=>'<p>'+esc(r.name)+' · '+esc(isKlingRequest(r.name)?"Enabled as Kling AI":r.detail)+' · '+esc(r.requested)+'</p>').join(""));
+    requests.map(r=>{
+      const kling=isKlingRequest(r.name);
+      const inactive=disabled.has(kling?"kling":r.source??"");
+      return '<p>'+esc(r.name)+' · '+(inactive?"Disabled · ":"")+esc(kling?"Discovered Kling AI":r.detail)+' · '+esc(r.requested)+'</p>';
+    }).join(""));
 }
 const updatePeriodMs=12*60*60*1000;
 const singaporeOffsetMs=8*60*60*1000;
@@ -399,10 +408,24 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     if(action==="scan"){
       const s=(await sourcesFor(db)).find(x=>x.id===data.get("source"));
       if(!s)return new Response("Unknown source",{status:400});
+      if(s.disabled)return new Response("Source is disabled",{status:409});
       await scanSource(env,s,at);await auditSource(env,s,at);
       if(request.headers.get("accept")==="application/json"){
         const run=(await db.prepare("SELECT * FROM market_runs WHERE source=? AND at=? ORDER BY kind").bind(s.id,at).all<Run>()).results;
         return Response.json({ok:run.length>0&&run.every(r=>r.status==="ok"),summary:run.map(r=>[r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · ")).join("\n")},{headers:{"cache-control":"no-store"}});
+      }
+    }else if(action==="disable"||action==="enable"||action==="delete"){
+      const source=(await sourcesFor(db)).find(item=>item.id===data.get("source"));
+      if(!source || action==="delete"&&!source.removable)return new Response("Unknown or non-removable source",{status:400});
+      if(action==="delete"){
+        await db.batch([
+          db.prepare("INSERT INTO market_source_controls(source,status,updated) VALUES(?,'deleted',?) ON CONFLICT(source) DO UPDATE SET status='deleted',updated=excluded.updated").bind(source.id,at),
+          db.prepare("DELETE FROM market_source_requests WHERE json_extract(definition,'$.id')=?").bind(source.id),
+          ...["market_revisions","market_offers","market_documents","market_runs"].map(table=>db.prepare("DELETE FROM "+table+" WHERE source=?").bind(source.id))
+        ]);
+      }else{
+        await db.prepare("INSERT INTO market_source_controls(source,status,updated) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET status=excluded.status,updated=excluded.updated WHERE status<>'deleted'")
+          .bind(source.id,action==="disable"?"disabled":"active",at).run();
       }
     }else if(action==="review"){
       const key=String(data.get("model")), decision=String(data.get("decision"));
@@ -413,8 +436,8 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const name=String(data.get("name")??"").trim();
       if(!name||name.length>240)return new Response("Invalid source",{status:400});
       await db.prepare("INSERT OR IGNORE INTO market_source_requests(name,actor,requested) VALUES(?,?,?)").bind(name,user.username,at).run();
-      const source=await discover(db,name,env);
-      if(source){
+      const source=await discover(db,name,env,at);
+      if(source&&await sourceAcceptsScan(db,source.id,at)){
         await scanSource(env,source,at);
         await auditSource(env,source,at);
         const runs=(await db.prepare("SELECT kind,status,count,detail FROM market_runs WHERE source=? AND at=? ORDER BY kind").bind(source.id,at).all<Run>()).results;
@@ -429,6 +452,9 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
   if(params.has("snapshot")){
     const digest=params.get("snapshot")!;
     if(!/^[a-f0-9]{64}$/.test(digest))return new Response("Invalid snapshot",{status:400});
+    if(!await db.prepare("SELECT 1 FROM market_documents WHERE digest=? LIMIT 1").bind(digest).first()){
+      return new Response("Snapshot unavailable",{status:404});
+    }
     const body=await env.SIRAYA_REGISTRY.get("market:document:"+digest);
     return new Response(body??"Snapshot unavailable",{status:body?200:404,headers:{"content-type":"text/plain; charset=utf-8","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
   }

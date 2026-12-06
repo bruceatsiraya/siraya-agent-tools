@@ -6,6 +6,8 @@ export interface MarketSource {
   pricing: string;
   docs: string;
   api?: string;
+  disabled?: boolean;
+  removable?: boolean;
   read?: (address:string)=>Promise<{url:string;body:string}>;
   pattern?: RegExp;
   links?: RegExp;

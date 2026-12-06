@@ -1,6 +1,6 @@
 import { collect, getPage, visibleText, type Offer } from "./market-reader.js";
 import { verifyAccountAccess } from "./market-account-access.js";
-import { sourcesFor } from "./market-discovery.js";
+import { sourcesFor, sourceAcceptsScan } from "./market-discovery.js";
 import { type MarketSource } from "./market-sources.js";
 
 export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string; SIRAYA_ENRICHMENT_API_KEY?:string; SIRAYA_API_KEY?:string; SIRAYA_ENRICHMENT_MODEL?:string; SIRAYA_BASE_URL?:string }
@@ -27,6 +27,7 @@ async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string,
   }
 }
 export async function auditSource(env:MarketEnv,source:MarketSource,at:string) {
+  if(!await sourceAcceptsScan(env.SIRAYA_METADATA,source.id,at))return;
   const db=env.SIRAYA_METADATA;
   try {
     await documentSnapshot(env,source,"api",at,await (source.read??getPage)(source.docs));
@@ -52,6 +53,7 @@ export async function persistCatalog(db:D1Database,source:string,at:string,offer
   await db.batch(statements);
 }
 export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
+  if(!await sourceAcceptsScan(env.SIRAYA_METADATA,source.id,at))return;
   let page: Awaited<ReturnType<typeof getPage>> | undefined;
   try {
     const data = await collect(source);
@@ -84,6 +86,7 @@ export async function marketTick(env:MarketEnv,time:number) {
   const marketSources=await sourcesFor(env.SIRAYA_METADATA);
   for(let i=slot;i<marketSources.length;i+=15) {
     const source=marketSources[i];
+    if(source.disabled)continue;
     await scanSource(env,source,at);
     if(date.getUTCHours()===18 || !await env.SIRAYA_METADATA.prepare("SELECT 1 FROM market_runs WHERE source=? AND kind='api' LIMIT 1").bind(source.id).first()) {
       await auditSource(env,source,at);

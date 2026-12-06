@@ -10,7 +10,9 @@ const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(__dirname+'/migrations/0009_market.sql','utf8'));
+  for(const migration of ['0009_market.sql','0013_market_source_controls.sql']){
+    sqlite.exec(readFileSync(__dirname+'/migrations/'+migration,'utf8'));
+  }
   return {prepare(sql){
     const stmt=sqlite.prepare(sql);
     const bound=(args)=>({
@@ -111,4 +113,45 @@ test('atomic D1 baseline, retry, revisions and authenticated candidate view',asy
   const allModels=await(await marketPage(all,env,live)).text();
   assert.match(allModels,/xai\/grok-5/);
   assert.match(allModels,/<td>Retired<\/td>/);
+});
+
+test('source controls disable all aliases, preserve history, and delete discovered sources',async()=>{
+  const db=database();
+  const id='vendor-domain-sample.ai';
+  const definition=JSON.stringify({id,name:'Sample AI',page:'https://sample.ai/models',pricing:'https://sample.ai/pricing',docs:'https://sample.ai/docs'});
+  const at='2026-01-01T00:00:00.000Z';
+  for(const name of ['Sample AI','https://sample.ai/']){
+    db.prepare('INSERT INTO market_source_requests VALUES(?,?,?,?,?)').bind(name,'test',at,definition,'Enabled').run();
+  }
+  await persistCatalog(db,id,at,[offer]);
+  const env={SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'};
+  const registry=async()=>({models:[]});
+  const route='https://example.org/market?tab=sources';
+  const headers={authorization:'Bearer test-only'};
+  const page=async()=>await (await marketPage(new Request(route,{headers}),env,registry)).text();
+  const action=(action,source=id)=>marketPage(new Request(route,{
+    method:'POST',headers,body:new URLSearchParams({action,source})
+  }),env,registry);
+
+  assert.match(await page(),/<button>Disable<\/button>/);
+  assert.equal((await action('disable')).status,303);
+  const disabled=await page();
+  assert.match(disabled,/Sample AI · Disabled/);
+  assert.match(disabled,/https:\/\/sample.ai\/ · Disabled/);
+  assert.match(disabled,/<button>Enable<\/button>/);
+  assert.equal((await action('scan')).status,409);
+  assert.equal(db.prepare('SELECT count(*) n FROM market_source_requests').first().n,2);
+  await persistCatalog(db,id,'2026-01-02T00:00:00.000Z',[{...offer,id:'stale'}]);
+  assert.equal(db.prepare('SELECT count(*) n FROM market_offers WHERE source=?').bind(id).first().n,1);
+  assert.equal((await action('enable')).status,303);
+  assert.doesNotMatch(await page(),/Sample AI · Disabled/);
+
+  assert.equal((await action('delete','openrouter')).status,400);
+  assert.equal((await action('delete')).status,303);
+  assert.doesNotMatch(await page(),/Sample AI|sample\.ai/);
+  for(const table of ['market_source_requests','market_runs','market_offers','market_revisions']){
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table).first().n,0);
+  }
+  await persistCatalog(db,id,'2026-01-02T00:00:00.000Z',[offer]);
+  assert.equal(db.prepare('SELECT count(*) n FROM market_runs').first().n,0);
 });
