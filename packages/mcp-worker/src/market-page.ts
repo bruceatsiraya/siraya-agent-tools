@@ -413,7 +413,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
       const name=String(data.get("name")??"").trim();
       if(!name||name.length>240)return new Response("Invalid source",{status:400});
       await db.prepare("INSERT OR IGNORE INTO market_source_requests(name,actor,requested) VALUES(?,?,?)").bind(name,user.username,at).run();
-      const source=await discover(db,name);
+      const source=await discover(db,name,env);
       if(source){
         await scanSource(env,source,at);
         await auditSource(env,source,at);

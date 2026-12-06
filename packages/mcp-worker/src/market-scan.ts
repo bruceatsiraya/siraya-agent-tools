@@ -3,7 +3,7 @@ import { verifyAccountAccess } from "./market-account-access.js";
 import { sourcesFor } from "./market-discovery.js";
 import { type MarketSource } from "./market-sources.js";
 
-export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string }
+export interface MarketEnv { SIRAYA_METADATA:D1Database; SIRAYA_REGISTRY:KVNamespace; MARKET_PROVIDER_ACCOUNTS?:string; SIRAYA_ENRICHMENT_API_KEY?:string; SIRAYA_API_KEY?:string; SIRAYA_ENRICHMENT_MODEL?:string; SIRAYA_BASE_URL?:string }
 function errorMessage(error: unknown) { return error instanceof Error ? error.message.slice(0,350) : "Scan failed"; }
 async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string, at:string, page:{url:string;body:string}) {
   let text = visibleText(page.body);

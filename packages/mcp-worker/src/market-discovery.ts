@@ -110,6 +110,44 @@ function reader(domain:string) {
   };
 }
 
+interface DiscoveryEnv {
+  SIRAYA_ENRICHMENT_API_KEY?:string;
+  SIRAYA_API_KEY?:string;
+  SIRAYA_ENRICHMENT_MODEL?:string;
+  SIRAYA_BASE_URL?:string;
+}
+async function suggestOrigins(env:DiscoveryEnv,name:string) {
+  const key=env.SIRAYA_ENRICHMENT_API_KEY??env.SIRAYA_API_KEY;
+  if(!key)return [];
+  const base=(env.SIRAYA_BASE_URL??"https://llm.siraya.ai/v1").replace(/\/$/,"");
+  const response=await fetch(base+"/chat/completions",{
+    method:"POST",redirect:"manual",signal:AbortSignal.timeout(15000),
+    headers:{authorization:"Bearer "+key,"content-type":"application/json"},
+    body:JSON.stringify({
+      model:env.SIRAYA_ENRICHMENT_MODEL??"deepseek-v4-pro",
+      response_format:{type:"json_object"},temperature:0,
+      messages:[
+        {role:"system",content:"Return JSON {websites: string[]} with up to three likely official vendor HTTPS websites for the supplied public AI provider name. Sources are independently verified. Return an empty list if unsure."},
+        {role:"user",content:JSON.stringify({provider:name})}
+      ]
+    })
+  });
+  if(!response.ok)return [];
+  const payload=await response.json() as {choices?:{message?:{content?:string}}[]};
+  const result=JSON.parse(payload.choices?.[0]?.message?.content??"{}") as {websites?:unknown};
+  if(!Array.isArray(result.websites))return [];
+  return result.websites.slice(0,3).flatMap((value:unknown)=>{
+    try{
+      const url=typeof value==="string"?website(value):undefined;
+      return url&&brandMatches(name,siteDomain(url.hostname))?[url.origin]:[];
+    }catch{return [];}
+  });
+}
+function brandMatches(name:string,domain:string) {
+  const brand=name.toLowerCase().replace(/[^a-z0-9]/g,"");
+  const label=domain.split(".")[0].replace(/-/g,"");
+  return brand.length>=3 && (label.startsWith(brand)||label.startsWith(brand.replace(/ai$/,""))&&brand.length>=5);
+}
 async function searchOrigins(name:string) {
   const query=encodeURIComponent(name+" official AI developer API documentation");
   const endpoints=["https://www.bing.com/search?format=rss&q="+query,"https://html.duckduckgo.com/html/?q="+query];
@@ -149,14 +187,22 @@ function title(body:string,domain:string) {
 async function inspect(origin:string,provider?:Provider) {
   const domain=siteDomain(new URL(origin).hostname);
   const read=reader(domain);
-  const home=await read(origin);
-  const paths=new Set(siteLinks(home.body,home.url,domain));
+  const initial=await Promise.allSettled([...new Set([origin,"https://"+domain,
+    ...["developers","docs","developer","platform"].map(prefix=>"https://"+prefix+"."+domain)
+  ])].map(read));
+  const homes=initial.flatMap(result=>result.status==="fulfilled"?[result.value]:[]);
+  const home=homes[0];
+  if(!home){
+    const first=initial[0];
+    throw first.status==="rejected"?first.reason:Error("Official website could not be read");
+  }
+  const paths=new Set(homes.flatMap(page=>siteLinks(page.body,page.url,domain)));
   const support=[...paths].filter(address=>docsPath.test(new URL(address).hostname+new URL(address).pathname))
     .sort((a,b)=>new URL(a).pathname.length-new URL(b).pathname.length).slice(0,6);
   const homeOrigin=new URL(home.url).origin;
   const documents=await Promise.allSettled([...new Set([
-    ...support, new URL("/sitemap.xml",homeOrigin).href,
-    ...[...new Set(support.map(address=>new URL(address).origin))].slice(0,3).map(address=>new URL("/llms.txt",address).href)
+    ...support, ...homes.map(page=>new URL("/sitemap.xml",page.url).href),
+    ...[...new Set([...homes.map(page=>page.url),...support].map(address=>new URL(address).origin))].slice(0,5).map(address=>new URL("/llms.txt",address).href)
   ])].map(read));
   const docPages=documents.flatMap(result=>result.status==="fulfilled"?[result.value]:[]);
   for(const doc of docPages){
@@ -172,7 +218,7 @@ async function inspect(origin:string,provider?:Provider) {
   const price=pricing.find(result=>result.status==="fulfilled")?.value;
   if(!price)throw Error("Official pricing page could not be read");
   const identity={id:provider?"vendor-"+provider.slug:"vendor-domain-"+domain,name:provider?.name??title(home.body,domain)};
-  for(const page of [...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,home]){
+  for(const page of [...pages.flatMap(result=>result.status==="fulfilled"?[result.value]:[]),...docPages,...homes]){
     if(/\/(?:sitemap\.xml|llms\.txt)$/.test(new URL(page.url).pathname))continue;
     const definition:Definition={...identity,page:page.url,pricing:price.url,docs:docPages.find(doc=>support.includes(doc.url))?.url??page.url,domain};
     if(readPage(marketSource(definition),page.body,page.url).length)return definition;
@@ -181,7 +227,7 @@ async function inspect(origin:string,provider?:Provider) {
   }
   throw Error("Official website found at "+homeOrigin+"; catalogue has no readable model identifiers");
 }
-export async function discover(db:D1Database,name:string):Promise<MarketSource|undefined> {
+export async function discover(db:D1Database,name:string,env:DiscoveryEnv):Promise<MarketSource|undefined> {
   try{
     if(isKlingRequest(name)){
       await db.prepare("UPDATE market_source_requests SET detail=? WHERE name=?").bind("Enabled as Kling AI",name).run();
@@ -196,7 +242,18 @@ export async function discover(db:D1Database,name:string):Promise<MarketSource|u
         : [candidate.name.toLowerCase(),candidate.slug].includes(name.toLowerCase()));
     });
     const official=provider&&officialOrigin(provider);
-    const origins=supplied?[supplied.origin]:official?[official]:await searchOrigins(name);
+    let origins=supplied?[supplied.origin]:official?[official]:await searchOrigins(name);
+    if(!origins.length){
+      origins=await suggestOrigins(env,name).catch(()=>[]);
+      const requests=await db.prepare("SELECT name FROM market_source_requests ORDER BY requested DESC LIMIT 100").all<{name:string}>();
+      for(const row of requests.results){
+        try{
+          const url=website(row.name);
+          if(url&&brandMatches(name,siteDomain(url.hostname)))origins.push(url.origin);
+        }catch{}
+      }
+      origins=[...new Set(origins)].slice(0,4);
+    }
     if(!origins.length)throw Error("Official domain could not be found; enter the vendor's HTTPS website");
     let error:unknown;
     for(const origin of origins){
