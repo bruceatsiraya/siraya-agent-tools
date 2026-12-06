@@ -183,16 +183,16 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
       };
     </script>`:"";
   const classification=write?'<label>Model IDs for classification <input id="classify-models" maxlength="1000" placeholder="All unclassified if blank"></label> '+
-    '<button type="button" id="classify-pending">Classify pending models</button> '+
+    '<button type="button" id="classify-pending">Classify pending models</button> <button type="button" id="resolve-aliases">Resolve unmatched model aliases</button> '+
     '<span id="classification-progress" role="status"></span>'+link("/market?tab=classification","Classification results")+
-    '<script>document.getElementById("classify-pending").onclick=async event=>{'+
+    '<script>const runClassification=async event=>{'+
     'const button=event.currentTarget,status=document.getElementById("classification-progress"); button.disabled=true;'+
-    'const request=async action=>{const response=await fetch("/market",{method:"POST",body:new URLSearchParams({action,models:document.getElementById("classify-models").value})});'+
+    'const request=async action=>{const response=await fetch("/market",{method:"POST",body:new URLSearchParams({action,models:document.getElementById("classify-models").value,scope:button.id==="resolve-aliases"?"unmatched":""})});'+
     'if(!response.ok)throw Error("Classification request failed");return response.json();};'+
     'try{status.textContent="Queuing classification"; let progress=await request("classify-start");'+
     'while(progress.pending){status.textContent=progress.pending+" pending · "+progress.classified+" classified";'+
     'progress=await request("classify-batch");} status.textContent="Classification pass complete · "+progress.classified+" classified";'+
-    '}catch{status.textContent="Automatic classification will continue on the schedule";}finally{button.disabled=false;}};</script>':"";
+    '}catch{status.textContent="Automatic classification will continue on the schedule";}finally{button.disabled=false;}};document.getElementById("classify-pending").onclick=runClassification;document.getElementById("resolve-aliases").onclick=runClassification;</script>':"";
   const input=(label:string)=>'<label>'+label+' <input name="name" maxlength="240" required></label>';
   return layout('<h2>Sources and scan history</h2>'+rescanAll+classification+'<h3>Original providers</h3>'+sourceTable(false)+
     (write?form("request",input("Provider name or official website"),"Discover source"):"")+
@@ -372,7 +372,7 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       o.accountListings?.length?"Listed by account API: "+o.accountListings.join(", "):"Account access unverified"):"";
     return [esc(s.name),esc(o.id)+(o.apiId?'<br>'+esc(o.idType&&row.source!=="kling" ? 'Equivalent / migration target' : 'API ID')+' — '+related:'')+accountAccess,esc([...o.inputs].join(", ")+" → "+(o.classification?o.outputs.join(", "):knownOutput(o.key)??o.outputs.join(", "))),cost===undefined?"Review billing terms":"USD "+Number(cost.toPrecision(8)),
       link(o.url,"Source evidence")+" · "+link(s.pricing,"Official pricing")+(doc?" · "+link(parameter("snapshot",doc.digest),"Pricing snapshot"):"")+
-      '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.classification?"\n"+esc(o.classification.quote)+" · "+link(o.classification.url,"Classification evidence"):"")+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
+      '<details><summary>Billing evidence and discounts</summary><pre>'+esc(o.evidence)+(o.classification?"\n"+esc(o.classification.quote)+" · "+link(o.classification.url,"Classification evidence")+(o.classification.upstream?" · "+link(o.classification.upstream.url,"Aggregator mapping: "+o.classification.upstream.id):""):"")+(o.rate?'\n'+esc(JSON.stringify(o.rate,null,2)):"")+esc(fragments.length?"\n\n"+fragments.join("\n…\n"):"")+'</pre></details>',
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
   }));
   const vendor=key.split("/")[0];
@@ -404,7 +404,7 @@ export async function marketPage(request:Request,env:MarketEnv & AuthEnv,registr
     let next="/market?tab=sources";
     if(action==="classify-start"){
       const ids=String(data.get("models")??"").slice(0,1000).toLowerCase().split(/[\s,]+/).filter(Boolean);
-      await queueMarketClassification(env,ids.length?new Set(ids):undefined);
+      await queueMarketClassification(env,ids.length?new Set(ids):undefined,data.get("scope")==="unmatched");
       return Response.json(await marketClassificationProgress(db));
     }else if(action==="classify-batch"){
       return Response.json(await runMarketClassificationBatch(env));

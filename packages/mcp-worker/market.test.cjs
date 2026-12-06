@@ -276,3 +276,37 @@ test('market classification validates official excerpts before persisting model 
     global.fetch=fetchBefore;
   }
 });
+
+test('aggregator alias classification uses API mappings and quotes the registered original provider',async()=>{
+  const {classifyMarketOffers}=load('packages/mcp-worker/src/market-classification.ts');
+  const db=database();
+  const api='https://relay.example.org/v1/models', docs='https://sample.ai/models';
+  const relay={id:'aggregator-domain-relay.example.org',name:'Relay',aggregator:true,catalogueFormat:'json',api,page:api,pricing:api,docs:api};
+  const original={id:'vendor-domain-sample.ai',name:'Sample',page:docs,pricing:docs,docs};
+  const body='<p>sample-core-2: a model that generates video from text.</p>';
+  db.prepare('INSERT INTO market_source_requests VALUES(?,?,?,?,?)').bind('Sample','test','2026-01-01',JSON.stringify(original),'Enabled').run();
+  const env={SIRAYA_METADATA:db,SIRAYA_ENRICHMENT_API_KEY:'test-only',SIRAYA_REGISTRY:{get:async()=>null,put:async()=>{}}};
+  const data=[{...offer,id:'relay-xyz',key:relay.id+'/relay-xyz',family:'other'}];
+  const fetchBefore=global.fetch;
+  global.fetch=async address=>{
+    const url=new URL(address);
+    if(url.href===api)return Response.json({data:[{id:'relay-xyz',upstream_model_id:'sample-core-2',publisher:'Sample'}]});
+    if(url.hostname==='cloudflare-dns.com')return Response.json({Status:0,Answer:[{type:1,data:'104.16.1.2'}]});
+    if(url.href===docs)return new Response(body);
+    if(url.pathname==='/v1/chat/completions'){
+      return Response.json({choices:[{message:{content:JSON.stringify({models:[
+        {id:'relay-xyz',family:'Sample Core',inputs:['text'],outputs:['video'],url:docs,quote:'sample-core-2: a model that generates video from text.'}
+      ]})}}]});
+    }
+    return new Response('',{status:404});
+  };
+  try{
+    await classifyMarketOffers(env,relay,data,undefined,true);
+    assert.equal(data[0].family,'Sample Core');
+    assert.equal(data[0].classification.url,docs);
+    assert.equal(data[0].classification.upstream.id,'sample-core-2');
+    assert.equal(data[0].classification.upstream.url,api);
+  }finally{
+    global.fetch=fetchBefore;
+  }
+});

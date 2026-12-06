@@ -53,16 +53,18 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
   const addresses=[...new Set([source.page,source.docs,source.pricing])].filter(url=>url!==page?.url);
   const extra=await Promise.allSettled(addresses.map(source.read??getPage));
   const initial=[...(page?[page]:[]),...extra.flatMap(result=>result.status==="fulfilled"?[result.value]:[])];
-  const loaded=backfill?await researchOfficialPages(env,source,batch,initial):initial;
-  const documents=loaded.map(document=>({url:document.url,text:visibleText(document.body).slice(0,300_000)}));
+  const official=backfill?await researchOfficialPages(env,source,batch,initial):new Map(batch.map(offer=>[offer.id,initial]));
+
   const candidates=batch.map(offer=>({
     id:offer.id,aliases:officialModelAliases(offer),
-    evidence:documents.flatMap(document=>modelExcerpts(document.text,offer).map(excerpt=>({
+    evidence:(official.get(offer.id)??[]).map(document=>({url:document.url,text:visibleText(document.body).slice(0,300_000)})).flatMap(document=>modelExcerpts(document.text,offer).map(excerpt=>({
       url:document.url,excerpt,context:document.text.slice(0,450)
     }))).slice(0,8)
   })).filter(candidate=>candidate.evidence.length);
   const outcome=new Map(batch.map(offer=>[offer.id,candidates.some(candidate=>candidate.id===offer.id)
-    ?"Official excerpts found; family or output could not be verified":"No matching model identifier in the official pages checked"]));
+    ?"Official excerpts found; family or output could not be verified":offer.upstreamCandidates?.length
+      ?"Aggregator supplied a candidate original ID; no matching original-provider evidence was found"
+      :"No matching model identifier in the official pages checked"]));
   const rememberAttempt=async()=>{
     for(const offer of batch)attempts.set(offer.id,now);
     await env.SIRAYA_REGISTRY.put(cacheKey,JSON.stringify([...attempts].filter(([,checked])=>checked>now-retrySeconds*1000)),
@@ -101,7 +103,11 @@ export async function classifyMarketOffers(env:MarketEnv,source:MarketSource,off
     const output=Array.isArray(outputs)?outputs.filter(value=>modalities.has(value)):[];
     if(!output.length)continue;
     const input=Array.isArray(inputs)?inputs.filter(value=>modalities.has(value)):[];
-    Object.assign(offer,{family:family.trim(),inputs:[...new Set(input)],outputs:[...new Set(output)],classification:{url,quote}});
+    const upstream=offer.upstreamCandidates?.find(candidate=>{
+      const slug=candidate.id.split("/").at(-1)!;
+      return modelExcerpts(quote,{...offer,id:slug,key:slug,apiId:undefined,upstreamCandidates:undefined}).length>0;
+    });
+    Object.assign(offer,{family:family.trim(),inputs:[...new Set(input)],outputs:[...new Set(output)],classification:{url,quote,...(upstream?{upstream}:{})}});
   }
   await rememberAttempt();
   return outcome;

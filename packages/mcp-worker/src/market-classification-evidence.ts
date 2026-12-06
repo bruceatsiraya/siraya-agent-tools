@@ -1,4 +1,5 @@
 import {publicSearchUrls,reader,siteDomain,siteLinks,sourcesFor} from "./market-discovery.js";
+import {discoverPublisherWebsite,originLookupKeys,originPublisherNames,resolveCatalogueAliases} from "./market-aggregator-aliases.js";
 import type {Offer} from "./market-reader.js";
 import type {MarketEnv} from "./market-scan.js";
 import {isAggregatorSource,type MarketSource} from "./market-sources.js";
@@ -9,28 +10,60 @@ const docPath=/docs?|api|model|pricing|changelog|release|updates|announcement|gu
 const normalize=(text:string)=>text.toLowerCase().replace(/[\s_.-]+/g,"-");
 
 export function officialModelAliases(offer:Offer) {
-  const identifiers=[offer.id,offer.apiId,offer.key].flatMap(value=>value?[value,value.split("/").at(-1)!]:[]);
+  const identifiers=[offer.id,offer.apiId,offer.key,...originLookupKeys(offer),...(offer.upstreamCandidates??[]).map(item=>item.id)].flatMap(value=>value?[value,value.split("/").at(-1)!]:[]);
   const aliases=identifiers.flatMap(id=>[id,id.replace(/_/g," "),id.replace(/(?<=\d)-(?=\d)/g,".")]);
   return [...new Set(aliases)].filter(id=>/^[\w .:/+-]{2,160}$/.test(id));
 }
 
 export async function researchOfficialPages(env:MarketEnv,source:MarketSource,offers:Offer[],initial:Page[]) {
-  let targets:SearchTarget[]=[{source,offers}];
-  if(isAggregatorSource(source)){
-    const originals=(await sourcesFor(env.SIRAYA_METADATA)).filter(item=>!isAggregatorSource(item));
-    const exact=(await env.SIRAYA_METADATA.prepare(
-      "SELECT source,model_key FROM market_offers WHERE source IN (SELECT value FROM json_each(?)) "+
-      "AND model_key IN (SELECT value FROM json_each(?))"
-    ).bind(JSON.stringify(originals.map(item=>item.id)),JSON.stringify(offers.map(offer=>offer.key)))
-      .all<{source:string;model_key:string}>()).results;
-    const owners=new Map(exact.map(item=>[item.model_key,item.source]));
-    const aliases:Record<string,string>={zhipu:"zai",kuaishou:"kling"};
-    targets=originals.map(original=>({source:original,offers:offers.filter(offer=>{
-      const vendor=offer.key.split("/")[0];
-      return (owners.get(offer.key)??aliases[vendor]??vendor)===original.id;
-    })})).filter(target=>target.offers.length);
+  if(!isAggregatorSource(source)){
+    const pages=await researchTarget({source,offers},initial);
+    return new Map(offers.map(offer=>[offer.id,pages]));
   }
-  return (await Promise.all(targets.slice(0,6).map(target=>researchTarget(target,target.source.id===source.id?initial:[])))).flat();
+  await resolveCatalogueAliases(env,source,offers).catch(()=>undefined);
+  const originals=(await sourcesFor(env.SIRAYA_METADATA)).filter(item=>!isAggregatorSource(item));
+  const exact=(await env.SIRAYA_METADATA.prepare(
+    "SELECT source,model_key FROM market_offers WHERE source IN (SELECT value FROM json_each(?)) "+
+    "AND model_key IN (SELECT value FROM json_each(?))"
+  ).bind(JSON.stringify(originals.map(item=>item.id)),JSON.stringify([...new Set(offers.flatMap(originLookupKeys))]))
+    .all<{source:string;model_key:string}>()).results;
+  const owners=new Map(exact.map(item=>[item.model_key,item.source]));
+  const targets:SearchTarget[]=[];
+  const unresolved=new Map<string,Offer[]>();
+  const publisherKey=(value:string)=>value.toLowerCase().replace(/[^a-z0-9]/g,"");
+  const registered=originals.map(item=>({
+    source:item, names:[item.id,item.name,new URL(item.docs).hostname.split(".").at(-2)??""].map(publisherKey)
+  }));
+  for(const offer of offers){
+    const exactSource=originLookupKeys(offer).map(key=>owners.get(key)).find(Boolean);
+    const names=originPublisherNames(offer).filter(name=>name!==publisherKey(source.id)&&!/^(?:vendor|aggregator)domain/.test(name));
+    const owner=registered.find(item=>item.source.id===exactSource)??registered.find(item=>item.names.some(name=>names.includes(name)));
+    if(owner){
+      const target=targets.find(item=>item.source.id===owner.source.id);
+      if(target)target.offers.push(offer);
+      else targets.push({source:owner.source,offers:[offer]});
+    }else if(names.length){
+      const key=names[0];
+      unresolved.set(key,[...(unresolved.get(key)??[]),offer]);
+    }
+  }
+  const found=await Promise.allSettled([...unresolved].slice(0,6).map(async ([name,pending])=>{
+    const cacheKey="market:publisher-domain:v1:"+name;
+    let domain=await env.SIRAYA_REGISTRY.get(cacheKey);
+    if(domain===null){
+      domain=(await discoverPublisherWebsite(name))?.domain??"unresolved";
+      await env.SIRAYA_REGISTRY.put(cacheKey,domain,{expirationTtl:3600});
+    }
+    if(domain==="unresolved"||!domain)return;
+    const url="https://"+domain;
+    return {source:{id:name,name,page:url,docs:url,pricing:url},offers:pending};
+  }));
+  for(const item of found)if(item.status==="fulfilled"&&item.value)targets.push(item.value);
+  const researched=await Promise.allSettled(targets.map(async target=>{
+    const pages=await researchTarget(target,[]);
+    return target.offers.map(offer=>[offer.id,pages] as const);
+  }));
+  return new Map(researched.flatMap(result=>result.status==="fulfilled"?result.value:[]));
 }
 
 async function researchTarget(target:SearchTarget,initial:Page[]) {
@@ -51,7 +84,7 @@ async function researchTarget(target:SearchTarget,initial:Page[]) {
   ])].filter(url=>!initial.some(page=>page.url===url));
   const queries=[];
   const terms=offers.map(offer=>{
-    const slug=(offer.apiId??offer.id).split("/").at(-1)!;
+    const slug=(offer.upstreamCandidates?.find(item=>item.field!=="catalogue ID + publisher")?.id??offer.apiId??offer.id).split("/").at(-1)!;
     const label=slug.replace(/_/g," ");
     return label===slug?'"'+slug+'"':'("'+slug+'" OR "'+label+'")';
   }).filter(term=>/^[\w .:/+"()-]+$/.test(term));

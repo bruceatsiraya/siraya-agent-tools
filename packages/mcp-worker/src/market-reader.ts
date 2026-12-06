@@ -1,6 +1,12 @@
 import { inferCapabilities } from "@siraya/agent";
 import type { MarketSource } from "./market-sources.js";
 
+export interface UpstreamModelCandidate {
+  id:string;
+  provider?:string;
+  url:string;
+  field:string;
+}
 export interface Offer {
   id: string;
   key: string;
@@ -19,7 +25,8 @@ export interface Offer {
   accountListings?: string[];
   accountCalls?: {scope:string;at:string}[];
   rate?: Record<string, unknown>;
-  classification?: {url:string;quote:string};
+  classification?: {url:string;quote:string;upstream?:UpstreamModelCandidate};
+  upstreamCandidates?: UpstreamModelCandidate[];
 }
 export function modelFamily(key:string,fallback:string){
   const id=key.split("/").at(-1)!.toLowerCase();
@@ -133,6 +140,7 @@ async function catalogApi(source: MarketSource) {
       if (typeof id !== "string" || !id) throw Error("Missing model ID");
       if (infron && item.deprecated === true) continue;
       const row = offer(source,id,url,String(item.nickname || item.name || id));
+      row.upstreamCandidates=aggregatorModelReferences(item,url);
       row.listed=dateOnly(infron ? item.create_time : item.created);
       row.deprecated=dateOnly(item.deprecated_at ?? item.deprecation_date);
       row.eol=dateOnly(item.eol_at ?? item.end_of_life ?? item.shutdown_date);
@@ -163,6 +171,7 @@ export function readAggregatorCatalogue(source:MarketSource,body:string,url:stri
     const id=item.id??item.model_id??item.model_id_str;
     if(typeof id!=="string"||!validModelId(id))continue;
     const row=offer(source,id,url,typeof item.name==="string"?item.name.slice(0,400):id);
+    row.upstreamCandidates=aggregatorModelReferences(item,url);
     const upstream=item.upstream_model_id??item.canonical_slug;
     const vendor=item.provider??item.publisher;
     if(typeof upstream==="string"&&validModelId(upstream)&&upstream.includes("/")){
@@ -210,7 +219,23 @@ export function readDocumentCatalogue(source:MarketSource,body:string,url:string
   }
   return [...rows.values()];
 }
-function validModelId(id:string) {
+export function aggregatorModelReferences(item:Record<string,unknown>,url:string):UpstreamModelCandidate[]|undefined {
+  const publisher=item.upstream_provider??item.original_provider??item.publisher??item.provider;
+  const publisherName=typeof publisher==="string"?publisher:
+    publisher&&typeof publisher==="object"?((publisher as {id?:unknown;name?:unknown}).id??(publisher as {name?:unknown}).name):undefined;
+  const provider=typeof publisherName==="string"&&/^[\w .-]{2,80}$/.test(publisherName)?publisherName:undefined;
+  const candidates:UpstreamModelCandidate[]=[];
+  for(const field of ["upstream_model_id","original_model_id","provider_model_id","canonical_slug","hugging_face_id","huggingface_id"]){
+    const id=item[field];
+    if(typeof id==="string"&&validModelId(id))candidates.push({id,provider,url,field});
+  }
+  if(provider){
+    const id=item.id??item.model_id_str??item.model_id;
+    if(typeof id==="string"&&validModelId(id))candidates.push({id,provider,url,field:"catalogue ID + publisher"});
+  }
+  return candidates.length?candidates:undefined;
+}
+export function validModelId(id:string) {
   return id.length<=200&&/^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)*$/i.test(id);
 }
 function dateOnly(value:unknown) {
@@ -303,7 +328,7 @@ function applyLifecycle(source:MarketSource, offers:Offer[], page:{body:string;u
   }
   return [...rows.values()];
 }
-function documentedTables(html:string){
+export function documentedTables(html:string){
   return Array.from(html.matchAll(/<table\b[^>]*>([\s\S]*?)<\/table>/gi),table=>
     Array.from(table[1].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi),row=>
       Array.from(row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi),cell=>visibleText(cell[1]).trim())));

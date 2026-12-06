@@ -3,13 +3,15 @@ import {sourceAcceptsScan,sourcesFor} from "./market-discovery.js";
 import {modelFamily,type Offer} from "./market-reader.js";
 import type {MarketEnv} from "./market-scan.js";
 
-export async function queueMarketClassification(env:MarketEnv,models?:ReadonlySet<string>) {
+export async function queueMarketClassification(env:MarketEnv,models?:ReadonlySet<string>,unmatchedOnly=false) {
   const db=env.SIRAYA_METADATA;
   const active=new Set((await sourcesFor(db)).filter(source=>!source.disabled).map(source=>source.id));
   const rows=(await db.prepare(
     "SELECT o.source,o.id,o.payload FROM market_offers o JOIN "+
     "(SELECT source,max(at) at FROM market_runs WHERE kind='catalog' AND status='ok' GROUP BY source) latest "+
-    "ON o.source=latest.source AND o.last_seen=latest.at WHERE json_type(o.payload,'$.classification') IS NULL"
+    "ON o.source=latest.source AND o.last_seen=latest.at WHERE json_type(o.payload,'$.classification') IS NULL "+
+    (unmatchedOnly?"AND EXISTS (SELECT 1 FROM market_classification_backfill b WHERE b.source=o.source AND b.model_id=o.id "+
+      "AND b.result='No matching model identifier in the official pages checked')":"")
   ).all<{source:string;id:string;payload:string}>()).results;
   const ids=rows.filter(row=>{
     if(!active.has(row.source)||models&&!models.has(row.id.toLowerCase()))return false;
@@ -64,7 +66,7 @@ export async function runMarketClassificationBatch(env:MarketEnv) {
       "UPDATE market_offers SET payload=json_patch(payload,?) WHERE source=? AND id=? AND "+
       "EXISTS (SELECT 1 FROM market_classification_backfill WHERE source=? AND model_id=? AND claim=?) "+
       "AND NOT EXISTS (SELECT 1 FROM market_source_controls WHERE source=? AND (status<>'active' OR updated>?))"
-    ).bind(JSON.stringify({family:offer.family,inputs:offer.inputs,outputs:offer.outputs,classification:offer.classification}),
+    ).bind(JSON.stringify({family:offer.family,inputs:offer.inputs,outputs:offer.outputs,classification:offer.classification,upstreamCandidates:offer.upstreamCandidates}),
       sourceId,row.model_id,sourceId,row.model_id,claim,sourceId,at)]:[];
     statements.push(db.prepare(
       "UPDATE market_classification_backfill SET result=?,claim='',lease_until='' WHERE source=? AND model_id=? AND claim=?"
