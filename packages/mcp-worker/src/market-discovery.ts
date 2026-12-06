@@ -1,3 +1,4 @@
+import { callAi } from "./ai-usage.js";
 import {readPage,readAggregatorCatalogue,visibleText} from "./market-reader.js";
 import {marketSources,isAggregatorSource,type MarketSource} from "./market-sources.js";
 
@@ -124,21 +125,20 @@ interface DiscoveryEnv {
   SIRAYA_ENRICHMENT_MODEL?:string;
   SIRAYA_BASE_URL?:string;
 }
-async function suggestOrigins(env:DiscoveryEnv,name:string) {
+async function suggestOrigins(db:D1Database,env:DiscoveryEnv,name:string) {
   const key=env.SIRAYA_ENRICHMENT_API_KEY??env.SIRAYA_API_KEY;
   if(!key)return [];
   const base=(env.SIRAYA_BASE_URL??"https://llm.siraya.ai/v1").replace(/\/$/,"");
-  const response=await fetch(base+"/chat/completions",{
-    method:"POST",redirect:"manual",signal:AbortSignal.timeout(15000),
-    headers:{authorization:"Bearer "+key,"content-type":"application/json"},
-    body:JSON.stringify({
-      model:env.SIRAYA_ENRICHMENT_MODEL??"deepseek-v4-pro",
+  const response=await callAi(db,"discovery",base+"/chat/completions",{
+    redirect:"manual",signal:AbortSignal.timeout(15000),
+    headers:{authorization:"Bearer "+key,"content-type":"application/json"}
+  }, {
+    model:env.SIRAYA_ENRICHMENT_MODEL??"deepseek-v4-pro",
       response_format:{type:"json_object"},temperature:0,
       messages:[
         {role:"system",content:"Return JSON {websites: string[]} with up to three likely official vendor HTTPS websites for the supplied public AI provider name. Sources are independently verified. Return an empty list if unsure."},
         {role:"user",content:JSON.stringify({provider:name})}
       ]
-    })
   });
   if(!response.ok)return [];
   const payload=await response.json() as {choices?:{message?:{content?:string}}[]};
@@ -285,7 +285,7 @@ export async function discover(db:D1Database,name:string,env:DiscoveryEnv,at:str
     const official=provider&&officialOrigin(provider);
     let origins=supplied?[supplied.href]:official?[official]:await searchOrigins(name);
     if(!origins.length){
-      origins=await suggestOrigins(env,name).catch(()=>[]);
+      origins=await suggestOrigins(db,env,name).catch(()=>[]);
       const requests=await db.prepare("SELECT name FROM market_source_requests ORDER BY requested DESC LIMIT 100").all<{name:string}>();
       for(const row of requests.results){
         try{

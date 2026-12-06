@@ -1,3 +1,5 @@
+import { callAgentAi } from "./ai-usage.js";
+import { aiAdminPage } from "./ai-admin.js";
 import { marketPage } from "./market-page.js";
 import { logRouterSnapshot, marketTick } from "./market-scan.js";
 import {
@@ -22,7 +24,7 @@ import { officialPrices, syncOfficialPrices } from "./siraya-prices.js";
 import { salesRoute } from "./sales.js";
 import { correctModelIdentities } from "./model-corrections.js";
 import { renderModelCatalog } from "./catalog.js";
-import { authenticateAdmin, canManageAccounts, canManageModels, canManagePricing, canOperateModels, canManageResearchSettings, changeOwnPassword, createStaffAccount, getStaffActivity, login, logout, manageAccountRoles, manageStaffLifecycle, pruneStaffLoginEvents, renderAdminPortal, renderPasswordPage } from "./auth.js";
+import { authenticateAdmin, canManageAi, canManageAccounts, canManageModels, canManagePricing, canOperateModels, canManageResearchSettings, changeOwnPassword, createStaffAccount, getStaffActivity, login, logout, manageAccountRoles, manageStaffLifecycle, pruneStaffLoginEvents, renderAdminPortal, renderPasswordPage } from "./auth.js";
 import { existingModels, isPublished, latestReleases, modelReleaseRoute, visibleRows } from "./release.js";
 import { enrichPublicInfo } from "./public-info.js";
 import {
@@ -92,7 +94,7 @@ export default {
     if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
       const identity = await authenticateAdmin(request, env, true);
       if (identity?.must_change_password) return Response.redirect(new URL("/admin/password", url), 302);
-      const analysisModel = canManageResearchSettings(identity) ? await getResearchModel(env) : undefined;
+      const analysisModel = !canManageAi(identity) && canManageResearchSettings(identity) ? await getResearchModel(env) : undefined;
       return renderAdminPortal(identity, analysisModel);
     }
     if (url.pathname === "/admin/users" && request.method === "GET") {
@@ -361,6 +363,10 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
   if (!identity) return json({ error: "unauthorized" }, 401);
   if (request.method !== "GET" && identity.method === "session" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
   try {
+    if (url.pathname === "/admin/ai") {
+      if (!canManageAi(identity)) return json({ error: "ai_admin_required" }, 403);
+      return await aiAdminPage(request, env, url, () => getRegistry(env));
+    }
     if (url.pathname === "/admin/accounts" && ["GET", "POST", "PATCH"].includes(request.method)) {
       return await manageAccountRoles(request, env, identity);
     }
@@ -524,14 +530,7 @@ async function sirayaPost(
   apiKey: string
 ): Promise<unknown> {
   const baseUrl = trimRight(env.SIRAYA_BASE_URL ?? DEFAULT_BASE_URL, "/");
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json"
-    },
-    body: JSON.stringify(request)
-  });
+  const response = await callAgentAi(env.SIRAYA_METADATA, baseUrl, path, apiKey, request);
   const text = await response.text();
   const body = safeJson(text);
   if (!response.ok) throw new Error(`SIRAYA ${path} failed: ${response.status} ${text}`);
@@ -542,15 +541,8 @@ async function proxySirayaSse(request: Request, env: Env, path: string): Promise
   const apiKey = bearerToken(request);
   if (!apiKey) return json({ error: "unauthorized", message: "SIRAYA_API_KEY is required." }, 401);
   const body = { ...asRecord(await request.json()), stream: true };
-  const upstream = await fetch(`${trimRight(env.SIRAYA_BASE_URL ?? DEFAULT_BASE_URL, "/")}${path}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      accept: "text/event-stream",
-      "content-type": "application/json"
-    },
-    body: JSON.stringify(body)
-  });
+  const upstream = await callAgentAi(env.SIRAYA_METADATA,
+    trimRight(env.SIRAYA_BASE_URL ?? DEFAULT_BASE_URL, "/"), path, apiKey, body);
   if (!upstream.ok || !upstream.body) {
     const message = await upstream.text();
     return json({ error: "siraya_stream_failed", status: upstream.status, message }, upstream.status);
@@ -572,15 +564,8 @@ async function streamMcpToolCall(request: JsonRpcRequest, env: Env, apiKey: stri
   const args = asRecord(request.params?.arguments);
   const modelRequest = { ...asRecord(args.request), stream: true };
   const path = name === "siraya_responses_stream" ? "/responses" : "/chat/completions";
-  const upstream = await fetch(`${trimRight(env.SIRAYA_BASE_URL ?? DEFAULT_BASE_URL, "/")}${path}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      accept: "text/event-stream",
-      "content-type": "application/json"
-    },
-    body: JSON.stringify(modelRequest)
-  });
+  const upstream = await callAgentAi(env.SIRAYA_METADATA,
+    trimRight(env.SIRAYA_BASE_URL ?? DEFAULT_BASE_URL, "/"), path, apiKey, modelRequest);
 
   if (!upstream.ok || !upstream.body) {
     const message = await upstream.text();
@@ -639,6 +624,7 @@ async function streamMcpToolCall(request: JsonRpcRequest, env: Env, apiKey: stri
           .join("\n");
         if (!payload) return;
         if (payload === "[DONE]") {
+          void reader.cancel().catch(() => undefined);
           finish();
           return;
         }

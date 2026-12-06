@@ -1,3 +1,4 @@
+import { callAi } from "./ai-usage.js";
 import { correctModelIdentities } from './model-corrections.js';
 import {
   inferCapabilities,
@@ -169,18 +170,16 @@ export async function researchModel(
     const analysisModel = await getResearchModel(env);
     const search = await searchPublicWeb(queries);
     const sources = search.sources;
-    const completionResponse = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: authHeaders(apiKey),
-      body: JSON.stringify({
-        model: analysisModel,
-        temperature: 0,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: researchSystemPrompt() },
-          { role: "user", content: JSON.stringify({ current: model, sources }) }
-        ]
-      })
+    const completionResponse = await callAi(env.SIRAYA_METADATA, "research", `${baseUrl}/chat/completions`, {
+      headers: authHeaders(apiKey)
+    }, {
+      model: analysisModel,
+      temperature: 0,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: researchSystemPrompt() },
+        { role: "user", content: JSON.stringify({ current: model, sources }) }
+      ]
     });
     if (!completionResponse.ok) throw new Error(`SIRAYA analysis failed: ${completionResponse.status} ${await completionResponse.text()}`);
     const completion = asRecord(await completionResponse.json());

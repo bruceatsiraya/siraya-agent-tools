@@ -79,7 +79,7 @@ export async function scanSource(env:MarketEnv,source:MarketSource,at:string) {
     page = data.page;
     catalogueHasRates=data.offers.some(offer=>offer.rate);
     if(source.aggregator)await matchOriginalModels(env.SIRAYA_METADATA,source,data.offers);
-    const access=await verifyAccountAccess(env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
+    const access=await verifyAccountAccess(env.SIRAYA_METADATA,env.MARKET_PROVIDER_ACCOUNTS,source.id,data.offers,at);
     await persistCatalog(env.SIRAYA_METADATA,source.id,at,data.offers);
     if(access)await env.SIRAYA_METADATA.prepare("INSERT OR REPLACE INTO market_runs(source,at,kind,status,count,detail) VALUES(?,?,'account',?,?,?)")
       .bind(source.id,at,access.status,access.count,access.detail).run();

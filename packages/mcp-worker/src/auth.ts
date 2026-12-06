@@ -69,6 +69,10 @@ export function canManageAccounts(identity: AdminIdentity | null): boolean {
   return identity?.pricing_role === "superadmin" || identity?.method === "token" || identity?.can_manage_accounts === 1;
 }
 
+export function canManageAi(identity: AdminIdentity | null): boolean {
+  return identity?.pricing_role === "superadmin" || identity?.method === "token";
+}
+
 export function canManageResearchSettings(identity: AdminIdentity | null): boolean {
   return canManageModels(identity) || identity?.can_manage_research_settings === 1;
 }
@@ -360,6 +364,7 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
       <div class="actions">
         ${usersPage ? '<a href="/admin">Back to administration</a>' : ""}
         ${!usersPage && canManageAccounts(identity) ? '<a href="/admin/users">User management</a>' : ""}
+        ${!usersPage && canManageAi(identity) ? '<a href="/admin/ai">AI usage and models</a>' : ""}
         ${!usersPage ? '<a href="/admin/password">Change my password</a>' : ""}
         ${identity.pricing_role !== "technical" ? '<a class="primary" href="/sales">Pricing management</a>' : ""}
 

@@ -1,3 +1,4 @@
+import { callAi, configuredAiModel } from "./ai-usage.js";
 import type { Offer } from "./market-reader.js";
 
 type Profile={provider:"alibaba"|"tencent";region:string;account:string;workspace?:string;key:string;probeModels?:string[]};
@@ -28,8 +29,17 @@ async function catalogue(profile:Profile,host:string,headers:Record<string,strin
   throw Error("Incomplete catalogue");
 }
 
-export async function verifyAccountAccess(config:string|undefined,provider:string,offers:Offer[],at:string){
-  if(!accountScoped(provider))return;
+export function probeModelIds(config: string | undefined, provider: Profile["provider"]): string[] {
+  try {
+    const profiles = JSON.parse(config ?? "[]") as Profile[];
+    if (!Array.isArray(profiles)) return [];
+    return [...new Set(profiles.filter(profile => profile?.provider === provider).flatMap(profile =>
+      Array.isArray(profile.probeModels) ? profile.probeModels.filter(id => typeof id === "string") : []))].sort();
+  } catch { return []; }
+}
+
+export async function verifyAccountAccess(db:D1Database, config:string|undefined,provider:string,offers:Offer[],at:string){
+  if(provider !== "alibaba" && provider !== "tencent")return;
   if(!config)return {status:"unconfigured",count:0,detail:"No regional account credentials configured"};
   let profiles:Profile[];
   try{
@@ -38,6 +48,7 @@ export async function verifyAccountAccess(config:string|undefined,provider:strin
     profiles=parsed.filter(p=>p?.provider===provider);
   }catch{return {status:"failed",count:0,detail:"Invalid account configuration"};}
   if(!profiles.length)return {status:"unconfigured",count:0,detail:"No regional account credentials configured"};
+  const selected = await configuredAiModel(db, provider);
   const detail:string[]=[];
   let failed=false;
   for(const p of profiles){
@@ -69,11 +80,11 @@ export async function verifyAccountAccess(config:string|undefined,provider:strin
         if(p.provider==="tencent"&&model.status!=="online")continue;
         visible++;
         (row.accountListings??=[]).push(scope);
-        if(row.lifecycle!=="Active"||!probes.has(row.id)||!row.outputs.includes("text")||row.outputs.some(output=>output!=="text")||row.apiId)continue;
+        if(row.lifecycle!=="Active"||!probes.has(row.id)||(selected && row.id!==selected)||!row.outputs.includes("text")||row.outputs.some(output=>output!=="text")||row.apiId)continue;
         try{
           const path=p.provider==="alibaba"?"/compatible-mode/v1/chat/completions":"/v1/chat/completions";
-          const res=await fetch("https://"+host+path,{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(12000),
-            body:JSON.stringify({model:row.id,messages:[{role:"user",content:"Reply OK."}],max_tokens:16})});
+          const res=await callAi(db,provider,"https://"+host+path,{headers,redirect:"error",signal:AbortSignal.timeout(12000)},
+            {model:row.id,messages:[{role:"user",content:"Reply OK."}],max_tokens:16});
           if(!res.ok){probeFailures++;continue;}
           const reply=await res.json() as {choices?:{message?:{content?:string}}[];error?:unknown};
           if(reply.error||!reply.choices?.some(choice=>choice.message?.content?.trim())){probeFailures++;continue;}
