@@ -15,6 +15,9 @@ test('migrated database enforces quote approval, immutable revisions and templat
   migrate('0007_research_settings_access.sql');
   migrate('0008_account_role_management.sql');
   migrate('0010_release_and_pricing.sql');
+  sqlite.exec(`INSERT INTO admin_users (username,password_hash,password_salt,created_at,updated_at)
+    VALUES ('bruce','fixture','fixture','2026','2026')`);
+  migrate('0011_super_admin.sql');
   const db = {
     prepare(sql) {
       const stmt=sqlite.prepare(sql); let args=[];
@@ -31,9 +34,26 @@ test('migrated database enforces quote approval, immutable revisions and templat
   const compile=file=>ts.transpileModule(fs.readFileSync(__dirname+'/src/'+file+'.ts','utf8'),{
     compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
   }).outputText;
-  const release={}, sales={};
+  const release={}, sales={}, auth={};
+  new Function('require','exports',compile('auth'))(()=>({}),auth);
+  const owner = { id: 1, username: 'bruce', method: 'session', pricing_role: 'superadmin' };
+  const accountRequest = (method, body) => new Request('https://example.com/admin/accounts', {
+    method, body: body ? JSON.stringify(body) : undefined
+  });
+  const env = { SIRAYA_METADATA:db };
+  const ownerRow = sqlite.prepare("SELECT id,is_super_admin FROM admin_users WHERE username='bruce'").get();
+  assert.equal(ownerRow.is_super_admin,1);
+  assert.equal((await auth.createStaffAccount(accountRequest('POST',{username:'new-tech',password:'fixture-password',role:'technical'}),env,owner)).status,201);
+  assert.equal((await auth.createStaffAccount(accountRequest('POST',{username:'new-owner',password:'fixture-password',role:'superadmin'}),env,owner)).status,400);
+  assert.equal((await auth.manageAccountRoles(accountRequest('PATCH',{id:ownerRow.id,role:'sales',expectedRole:'sales',active:0,expectedActive:1}),env,owner)).status,409);
+  assert.equal((await auth.manageAccountRoles(accountRequest('POST'),env,{...owner,pricing_role:'technical'})).status,403);
+  const accounts=(await (await auth.manageAccountRoles(accountRequest('POST'),env,owner)).json()).accounts;
+  assert.equal(accounts[0].pricing_role,'superadmin');
+  assert.equal(accounts[1].pricing_role,'technical');
+  assert.equal(Object.hasOwn(accounts[1],'password_hash'),false);
   new Function('require','exports',compile('release'))(()=>({
     canManageModels: identity => ['product','technical'].includes(identity.pricing_role),
+    canManagePricing: identity => identity.pricing_role === 'product',
     canOperateModels: identity => identity.pricing_role === 'technical'
   }),release);
   new Function('require','exports',compile('sales'))(name=>name.includes('auth')?
@@ -104,5 +124,11 @@ test('migrated database enforces quote approval, immutable revisions and templat
   assert.deepEqual(await visibleIds(),['model','new']);
   assert.equal((await change('technical','paused','published')).status,200);
   assert.deepEqual(await visibleIds(),['model']);
+  role='superadmin'; username='bruce';
+  assert.equal((await call('/sales/quotes',{...quote,items:[{id:'model',factor:1}]})).status,201);
+  const ownerQuote = await call('/sales/quotes',{...revision,parentId:null});
+  const ownerQuoteId = (await ownerQuote.json()).id;
+  assert.equal(ownerQuote.status,202);
+  assert.equal((await call('/sales/quotes/'+ownerQuoteId+'/approve',{})).status,403);
   sqlite.close();
 });

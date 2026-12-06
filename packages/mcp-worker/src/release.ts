@@ -1,4 +1,4 @@
-import { canManageModels, canOperateModels, type AdminIdentity } from "./auth.js";
+import { canManageModels, canManagePricing, canOperateModels, type AdminIdentity } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
 import type { modelListRows } from "./model-list.js";
 
@@ -77,7 +77,7 @@ export async function modelReleaseRoute(request: Request, db: D1Database, identi
     }
     const current = releases.get(model) ?? (legacy.has(model) ? "legacy" : "discovered");
     const allowed = ((status === "verified" || status === "paused") && technical) ||
-      ((status === "published" || status === "retired") && identity.pricing_role === "product");
+      ((status === "published" || status === "retired") && canManagePricing(identity));
     if (!allowed) return Response.json({ error: "release_permission_required" }, { status: 403 });
     if (expected !== current || (status === "published" && current !== "verified") ||
         (status === "verified" && current === "published")) {
@@ -102,7 +102,7 @@ export async function modelReleaseRoute(request: Request, db: D1Database, identi
       return `<option data-status="${status}" value="${escapeText(id)}">${escapeText(id)} · ${status}</option>`;
     }).join("")}</select></label><label>Action<select name="status">
     ${technical ? '<option value="verified">Record verification</option><option value="paused">Pause supply</option>' : ""}
-    ${identity.pricing_role === "product" ? '<option value="published">Publish verified model</option><option value="retired">Retire model</option>' : ""}
+    ${canManagePricing(identity) ? '<option value="published">Publish verified model</option><option value="retired">Retire model</option>' : ""}
     </select></label><label>Notes<input name="note" required maxlength="1000"></label>
     <button>Save</button><p id="feedback" role="status"></p></form></main>
     <script>document.querySelector('form').onsubmit=async event=>{

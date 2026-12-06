@@ -11,7 +11,7 @@ export interface AdminIdentity {
   id: number;
   username: string;
   method: "session" | "token";
-  pricing_role: StaffRole;
+  pricing_role: StaffRole | "superadmin";
   can_manage_research_settings?: number;
   can_manage_accounts?: number;
 }
@@ -38,7 +38,9 @@ export async function authenticateAdmin(request: Request, env: AuthEnv): Promise
   const token = cookieValue(request, COOKIE_NAME);
   if (!token) return null;
   const tokenHash = await sha256(token);
-  const row = await env.SIRAYA_METADATA.prepare(`SELECT u.id, u.username, COALESCE(u.staff_role, u.pricing_role) AS pricing_role, u.can_manage_research_settings, u.can_manage_accounts
+  const row = await env.SIRAYA_METADATA.prepare(`SELECT u.id, u.username,
+    CASE WHEN u.is_super_admin=1 THEN 'superadmin' ELSE COALESCE(u.staff_role, u.pricing_role) END AS pricing_role,
+    u.can_manage_research_settings, u.can_manage_accounts
     FROM admin_sessions s JOIN admin_users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`)
     .bind(tokenHash, new Date().toISOString()).first<Omit<AdminIdentity, "method">>();
@@ -49,11 +51,19 @@ export async function authenticateAdmin(request: Request, env: AuthEnv): Promise
 }
 
 export function canManageModels(identity: AdminIdentity | null): boolean {
-  return identity?.pricing_role === "product" || identity?.pricing_role === "technical";
+  return canManagePricing(identity) || canOperateModels(identity);
 }
 
 export function canOperateModels(identity: AdminIdentity | null): boolean {
-  return identity?.pricing_role === "technical" || identity?.method === "token";
+  return identity?.pricing_role === "technical" || identity?.pricing_role === "superadmin" || identity?.method === "token";
+}
+
+export function canManagePricing(identity: AdminIdentity | null): boolean {
+  return identity?.pricing_role === "product" || identity?.pricing_role === "superadmin";
+}
+
+export function canManageAccounts(identity: AdminIdentity | null): boolean {
+  return identity?.pricing_role === "superadmin" || identity?.method === "token" || identity?.can_manage_accounts === 1;
 }
 
 export function canManageResearchSettings(identity: AdminIdentity | null): boolean {
@@ -131,12 +141,14 @@ export async function logout(request: Request, env: AuthEnv): Promise<Response> 
 }
 
 export async function manageAccountRoles(request: Request, env: AuthEnv, identity: AdminIdentity): Promise<Response> {
-  if (identity.method !== "token" && identity.can_manage_accounts !== 1) {
+  if (!canManageAccounts(identity)) {
     return authJson({ error: "Account management access required." }, 403);
   }
   if (request.method === "POST") {
     const { results } = await env.SIRAYA_METADATA.prepare(
-      "SELECT id, username, active, COALESCE(staff_role, pricing_role) AS pricing_role FROM admin_users ORDER BY username"
+      `SELECT id, username, active,
+        CASE WHEN is_super_admin=1 THEN 'superadmin' ELSE COALESCE(staff_role, pricing_role) END AS pricing_role
+        FROM admin_users ORDER BY is_super_admin DESC, username`
     ).all();
     return authJson({ accounts: results });
   }
@@ -155,7 +167,7 @@ export async function manageAccountRoles(request: Request, env: AuthEnv, identit
   const now = new Date().toISOString();
   const [result] = await db.batch([
     db.prepare(`UPDATE admin_users SET staff_role=?,pricing_role=?,active=?,updated_at=?
-      WHERE id=? AND COALESCE(staff_role,pricing_role)=? AND active=?
+      WHERE id=? AND is_super_admin=0 AND COALESCE(staff_role,pricing_role)=? AND active=?
       AND (?=1 OR can_manage_accounts=0 OR EXISTS(
         SELECT 1 FROM admin_users AS other WHERE other.id<>? AND other.active=1 AND other.can_manage_accounts=1
       ))`).bind(role, role === "product" ? "product" : "sales", active, now, id, expected, expectedActive, active, id),
@@ -163,17 +175,43 @@ export async function manageAccountRoles(request: Request, env: AuthEnv, identit
       (user_id,actor,previous_role,new_role,previous_active,new_active,created_at)
       SELECT ?,?,?,?,?,?,? WHERE changes()=1`).bind(id, identity.username, expected, role, expectedActive, active, now)
   ]);
-  if (!result.meta.changes) return authJson({ error: "The account changed or is the last active account manager." }, 409);
+  if (!result.meta.changes) return authJson({ error: "The account changed, is protected, or is the last active account manager." }, 409);
   return authJson({ ok: true });
 }
 
-export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?: string): Response {
+export async function createStaffAccount(request: Request, env: AuthEnv, identity: AdminIdentity): Promise<Response> {
+  if (!canManageAccounts(identity)) return authJson({ error: "Account management access required." }, 403);
+  const input = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const { username, password, role } = input ?? {};
+  if (typeof username !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$/.test(username) ||
+      username.toLowerCase() === "bruce" || typeof password !== "string" ||
+      password.length < 12 || password.length > 128 || !staffRoles.includes(role)) {
+    return authJson({ error: "Enter a valid username, password of 12–128 characters, and staff role." }, 400);
+  }
+  const { hash, salt, iterations } = await passwordRecord(password);
+  const now = new Date().toISOString();
+  const db = env.SIRAYA_METADATA;
+  const [result] = await db.batch([
+    db.prepare(`INSERT INTO admin_users (username,password_hash,password_salt,password_iterations,pricing_role,staff_role,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(username) DO NOTHING`)
+      .bind(username, hash, salt, iterations, role === "product" ? "product" : "sales", role, now, now),
+    db.prepare(`INSERT INTO staff_access_events
+      (user_id,actor,previous_role,new_role,previous_active,new_active,created_at)
+      SELECT id,?,'',?,0,1,? FROM admin_users WHERE username=? AND changes()=1`)
+      .bind(identity.username, role, now, username)
+  ]);
+  return result.meta.changes ? authJson({ ok: true }, 201) : authJson({ error: "This username already exists." }, 409);
+}
+
+export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?: string, usersPage = false): Response {
   const body = identity ? `
     <main class="portal" id="site-main">
       <p class="eyebrow">SIRAYA internal</p>
-      <h1>Model administration</h1>
+      <h1>${usersPage ? "User management" : "Model administration"}</h1>
       <p class="welcome">Signed in as <strong>${escapeHtml(identity.username)}</strong></p>
       <div class="actions">
+        ${usersPage ? '<a href="/admin">Back to administration</a>' : ""}
+        ${!usersPage && canManageAccounts(identity) ? '<a href="/admin/users">User management</a>' : ""}
         ${identity.pricing_role !== "technical" ? '<a class="primary" href="/sales">Pricing management</a>' : ""}
 
         ${canManageModels(identity) ? `<a href="/models?manage=1">Manage model metadata</a>
@@ -182,7 +220,7 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
         <a href="/docs/metadata">Administration guide</a>` : ""}
         <button id="logout" type="button">Sign out</button>
       </div>
-      ${identity.can_manage_accounts === 1 ? accountRoleControls : ""}
+      ${usersPage ? accountRoleControls : ""}
       ${canManageResearchSettings(identity) && analysisModel !== undefined ? `
         <form id="research-settings" aria-labelledby="research-settings-title" method="post">
           <h2 id="research-settings-title" style="margin:0;font-size:19px">Research model settings</h2>
@@ -227,7 +265,7 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
     </main>
     <script>document.getElementById("logout").addEventListener("click", async () => {
       await fetch("/admin/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      location.reload();
+      ${usersPage ? 'location.assign("/admin");' : 'location.reload();'}
     });</script>` : `
     <main class="login" id="site-main">
       <p class="eyebrow">SIRAYA internal</p>
@@ -262,8 +300,13 @@ export function renderAdminPortal(identity: AdminIdentity | null, analysisModel?
 
 const accountRoleControls = `
 <section aria-labelledby="account-roles-title" style="margin-top:24px">
-  <h2 id="account-roles-title">Account roles</h2>
-  <p>Sales manages quotes. PM maintains the catalog and approves prices. Technical verifies model integrations.</p>
+  <h2 id="account-roles-title">Staff accounts</h2>
+  <form id="create-account">
+    <label>Username<input name="username" autocomplete="off" required minlength="3" maxlength="64"></label>
+    <label>Initial password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128"></label>
+    <label>Role<select name="role"><option value="sales">Sales</option><option value="product">PM</option><option value="technical">Technical</option></select></label>
+    <button type="submit">Create account</button>
+  </form>
   <div id="account-roles"></div>
   <p id="account-roles-status" role="status"></p>
 </section>
@@ -274,10 +317,17 @@ const accountRoleControls = `
     const response = await fetch("/admin/accounts", { method: "POST" });
     if (!response.ok) throw Error("Could not load accounts.");
     const { accounts } = await response.json();
+    accountRoles.replaceChildren();
     for (const account of accounts) {
       const form = document.createElement("form");
       const label = document.createElement("label");
       label.textContent = account.username + (account.active ? "" : " (disabled)");
+      if (account.pricing_role === "superadmin") {
+        label.textContent += " · Super administrator";
+        form.append(label);
+        accountRoles.append(form);
+        continue;
+      }
       const role = document.createElement("select");
       role.add(new Option("Sales", "sales"));
       role.add(new Option("PM", "product"));
@@ -321,6 +371,27 @@ const accountRoleControls = `
       accountRoles.append(form);
     }
   }
+  document.getElementById("create-account").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = event.submitter;
+    button.disabled = true;
+    try {
+      const response = await fetch("/admin/accounts/create", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new FormData(form)))
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || "Could not create account.");
+      form.reset();
+      await loadAccountRoles();
+      accountRoleStatus.textContent = "Account created.";
+    } catch (error) {
+      accountRoleStatus.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   loadAccountRoles().catch(error => { accountRoleStatus.textContent = error.message; });
 </script>`;
 

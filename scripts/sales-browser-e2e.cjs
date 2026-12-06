@@ -68,7 +68,7 @@ async function main() {
     }
     const product=await page('product');
     sqlite.exec("UPDATE admin_users SET can_manage_accounts = 1 WHERE username = 'product'");
-    await product.goto(origin+'/admin');
+    await product.goto(origin+'/admin/users');
     const salesRole=product.locator('#account-roles form').filter({hasText:/^sales/}).locator('select');
     await salesRole.selectOption('product');
     await product.getByRole('button',{name:'Save role'}).last().click();

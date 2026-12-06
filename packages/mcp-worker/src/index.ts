@@ -22,7 +22,7 @@ import { officialPrices, syncOfficialPrices } from "./siraya-prices.js";
 import { salesRoute } from "./sales.js";
 import { correctModelIdentities } from "./model-corrections.js";
 import { renderModelCatalog } from "./catalog.js";
-import { authenticateAdmin, canManageModels, canOperateModels, canManageResearchSettings, login, logout, manageAccountRoles, renderAdminPortal } from "./auth.js";
+import { authenticateAdmin, canManageAccounts, canManageModels, canManagePricing, canOperateModels, canManageResearchSettings, createStaffAccount, login, logout, manageAccountRoles, renderAdminPortal } from "./auth.js";
 import { existingModels, isPublished, latestReleases, modelReleaseRoute, visibleRows } from "./release.js";
 import { enrichPublicInfo } from "./public-info.js";
 import {
@@ -85,6 +85,12 @@ export default {
       const identity = await authenticateAdmin(request, env);
       const analysisModel = canManageResearchSettings(identity) ? await getResearchModel(env) : undefined;
       return renderAdminPortal(identity, analysisModel);
+    }
+    if (url.pathname === "/admin/users" && request.method === "GET") {
+      const identity = await authenticateAdmin(request, env);
+      if (!identity) return Response.redirect(new URL("/admin", url).href, 302);
+      if (!canManageAccounts(identity)) return json({ error: "account_management_required" }, 403);
+      return renderAdminPortal(identity, undefined, true);
     }
     if (url.pathname === "/model-list.js" && request.method === "GET") {
       return new Response(modelListScript + modelListImportScript, {
@@ -162,7 +168,7 @@ async function serveModelList(request: Request, env: Env, url: URL): Promise<Res
   try {
     const identity = admin ? await authenticateAdmin(request, env) : null;
     if (admin && !identity) return Response.redirect(new URL("/admin", url).href, 302);
-    if (admin && identity?.pricing_role !== "product") return json({ error: "product_required" }, 403);
+    if (admin && !canManagePricing(identity)) return json({ error: "product_required" }, 403);
     if (request.method === "POST" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
     const { registry, live } = await getListRegistry(env);
     const rows = await visibleRows(env.SIRAYA_METADATA,
@@ -348,6 +354,9 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
     if (url.pathname === "/admin/accounts" && (request.method === "POST" || request.method === "PATCH")) {
       return await manageAccountRoles(request, env, identity);
     }
+    if (url.pathname === "/admin/accounts/create" && request.method === "POST") {
+      return createStaffAccount(request, env, identity);
+    }
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (url.pathname === "/admin/model-release") {
       if (!canManageModels(identity)) return json({ error: "model_management_required" }, 403);
@@ -376,7 +385,7 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
     }
     if ((parts[1] === "model-list" || parts[1] === "research" ||
         (parts[1] === "models" && parts[3] !== "research" && request.method !== "GET")) &&
-        identity.pricing_role !== "product") return json({ error: "product_required" }, 403);
+        !canManagePricing(identity)) return json({ error: "product_required" }, 403);
     if (parts[1] === "model-list" && parts.length === 3) {
       if (parts[2] === "save" && request.method === "POST") {
         const { registry } = await getListRegistry(env);
