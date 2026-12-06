@@ -178,6 +178,9 @@ export function readDocumentCatalogue(source:MarketSource,body:string,url:string
     }
   }
   for(const line of visibleText(body).split("\n")){
+    for(const id of source.documentIds??[]){
+      if(line.split(/[^a-z0-9_.\/:-]+/i).includes(id))add(id,line);
+    }
     const id=line.match(/\b(?:api\s+)?model\s+(?:id|identifier|slug)\s*[:=]\s*["'\x60]?([\w./:-]+)/i)?.[1];
     if(id)add(id,line);
   }

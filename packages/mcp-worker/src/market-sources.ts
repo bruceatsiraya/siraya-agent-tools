@@ -10,6 +10,7 @@ export interface MarketSource {
   removable?: boolean;
   aggregator?: boolean;
   catalogueFormat?: "json"|"document";
+  documentIds?: readonly string[];
   read?: (address:string)=>Promise<{url:string;body:string}>;
   pattern?: RegExp;
   links?: RegExp;
