@@ -38,22 +38,23 @@ export function modelListPage(rows: Row[], generatedAt: string, live: boolean, a
   const categories = [...new Set(rows.map(row => row.category))].sort();
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
   <title>${html(title)} | SIRAYA Model Router</title><style>
-  *{box-sizing:border-box}body{margin:0;background:#f5f8fc;color:#17263c;font:14px/1.5 system-ui,sans-serif}
-  a{color:#1454b2;text-decoration:none}a:hover{text-decoration:underline}header{background:#fff;border-bottom:1px solid #dbe4ef}
+  *{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+  a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}header{background:var(--panel);border-bottom:1px solid var(--line)}
   nav,main{padding:18px clamp(16px,4vw,64px)}nav{display:flex;gap:24px;align-items:center;flex-wrap:wrap}
-  nav strong{color:#102846}h1{font-size:clamp(30px,4vw,46px);margin:12px 0 0;letter-spacing:-.035em}
-  p{margin:6px 0;color:#455b75}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0 10px}
-  input,select,button,.button{font:inherit;color:inherit;background:white;border:1px solid #b7c8df;border-radius:6px;padding:7px 10px}
-  button,.button{cursor:pointer}.primary{color:white;background:#1454b2;border-color:#1454b2}.toolbar input[type=search]{width:min(300px,100%)}
-  .table-region{overflow:auto;max-height:64vh;background:white;border:1px solid #dbe4ef;border-radius:9px}
+  nav strong{color:var(--ink)}h1{font-size:clamp(30px,4vw,46px);margin:12px 0 0;letter-spacing:-.035em}
+  p{margin:6px 0;color:var(--muted)}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:20px 0 10px}
+  input,select,button,.button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--field-line);border-radius: var(--radius-sm);padding:7px 10px}
+  button,.button{cursor:pointer}.primary{color:var(--on-accent);background:var(--teal);border-color:var(--teal)}.toolbar input[type=search]{width:min(300px,100%)}
+  .table-region{overflow:auto;max-height:64vh;background:var(--panel);border:1px solid var(--line);border-radius: var(--radius-md)}
   table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap}
-  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid #e2eaf4}th{background:#e9f1fc;position:sticky;top:0;z-index:1}
-  td:nth-child(3){font-family:ui-monospace,monospace;color:#274469}td input{width:100px;padding:4px}
-  tbody tr:hover{background:#f6faff}summary{cursor:pointer}details small{white-space:pre-line;color:#455b75}
-  #status{min-height:24px}#status[data-error]{color:#a32d25}
+  th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--line)}th{background:var(--raised);position:sticky;top:0;z-index:1}
+  td:nth-child(3){font-family:ui-monospace,monospace;color:var(--ink)}td input{width:100px;padding:4px}
+  tbody tr:hover{background:var(--hover)}summary{cursor:pointer}details small{white-space:pre-line;color:var(--muted)}
+  #status{min-height:24px}#status[data-error]{color:var(--coral)}
   ${siteStyles}
   body.site-app main#site-main{max-width:none;padding-inline:clamp(12px,2vw,32px)}
-  .table-region{max-height:73vh}td{vertical-align:top;padding:8px}td:nth-child(2),td:nth-child(3){white-space:normal;min-width:10em;max-width:18em;overflow-wrap:anywhere}.net{background:#eff9f5}td input[name=discount]{width:6em}.catalog-price{font-size:13px}.catalog-price+.catalog-price{border-top:1px solid #dde6ee}
+  .table-region{max-height:73vh}td{vertical-align:top;padding:8px}td:nth-child(2),td:nth-child(3){white-space:normal;min-width:10em;max-width:18em;overflow-wrap:anywhere}.net{background:var(--success-bg)}td input[name=discount]{width:6em}.catalog-price{font-size: var(--fs-13)}.catalog-price+.catalog-price{border-top:1px solid var(--line)}
+  .table-region :is(th,td):is(:nth-child(5),:nth-child(n+10):nth-child(-n+16)){text-align:right}
   </style></head><body class="site-app">${siteSidebar(admin ? "/model-list?manage=1" : "/model-list")}
   <main id="site-main"><h1>${html(title)}</h1>${admin ? '<a href="/sales">Back to pricing management</a>' : ""}<p>${live ? "Live SIRAYA catalog checked" : "Last available SIRAYA catalog"} · ${html(generatedAt)}</p>
   <div class="toolbar"><input id="search" type="search" placeholder="Search model, ID, or family" aria-label="Search models">
@@ -64,9 +65,9 @@ export function modelListPage(rows: Row[], generatedAt: string, live: boolean, a
   <a class="button" data-export="Models" href="/model-list.xlsx?layout=model${admin ? "&amp;manage=1" : ""}">Excel · By model</a>
   ${admin ? '<button type="button" id="import">Import Model List v3</button><input type="file" accept=".xlsx" id="file" hidden>' : ""}
   ${admin ? '<button type="button" class="primary" id="save-all">Save all changes</button>' : ""}
-  <span id="count">${rows.length} models</span></div>
+  <span id="count" aria-live="polite">${rows.length === 0 ? "No models are available" : rows.length === 1 ? "1 model" : `${rows.length} models`}</span></div>
   ${admin ? '<p><a href="/sales">Propose catalog pricing changes</a></p>' : ""}<p id="status" role="status"></p>
-  <div class="table-region" role="region" aria-label="Model specifications" tabindex="0"><table><thead><tr>
+  <div class="table-region table-scroll" role="region" aria-label="Model specifications" tabindex="0"><table><thead><tr>
   ${[...headers.slice(1,4),"Siraya list price",headers[4],"Discounted price",...headers.slice(5)].map(name => {
     const note = name === "RPM" || name === "TPM" ? referenceNotes[1]
       : name === "TTFT (s)" || name === "TPS" ? referenceNotes[0] : "";
@@ -96,7 +97,9 @@ function filter() {
     row.hidden = !names.includes(term) || Boolean(category.value && category.value !== row.dataset.category);
     if (!row.hidden) count++;
   }
-  document.querySelector("#count").textContent = count + " models";
+  document.querySelector("#count").textContent = !rows.length ? "No models are available"
+    : count === 0 ? "No models match these filters"
+    : count === 1 ? "1 model" : count + " models";
 }
 
 function feedback(message, error = false) {
