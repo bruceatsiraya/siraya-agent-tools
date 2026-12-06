@@ -127,9 +127,9 @@ export default {
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "*/4 * * * *") {
-      ctx.waitUntil(marketTick(env, event.scheduledTime));
-      if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
-        ctx.waitUntil(logRouterSnapshot(env.SIRAYA_METADATA, event.scheduledTime, () => fetchBaseRegistry(env)));
+      ctx.waitUntil(marketTick(env,event.scheduledTime));
+      if(new Date(event.scheduledTime).getUTCMinutes()===0) {
+        ctx.waitUntil(logRouterSnapshot(env.SIRAYA_METADATA,event.scheduledTime,()=>fetchBaseRegistry(env)));
       }
       return;
     }
