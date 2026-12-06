@@ -18,14 +18,14 @@ export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, use
   <div class="pricing-help"><span>Pricing priority: model override &gt; category discount &gt; model family discount &gt; catalog default.</span><span>A factor of 0.88 means 88% of list price.</span><button id="select" type="button">Select filtered models</button><button id="clear" type="button">Deselect filtered models</button></div>
   </details><div id="vendor-rules" aria-label="Configured vendor discounts"></div>
   <button type="button" id="expand-models">Expand all</button> <button type="button" id="collapse-models">Collapse all</button><div class="scroll models"><table><thead><tr><th>Select</th><th>Model family / Category / Model</th><th>Discount Factor</th><th>Price source</th><th>Actions</th></tr></thead><tbody id="models">${models.map(m=>`<tr data-id="${html(m.id)}"><td><input type="checkbox" class="pick" aria-label="Select ${html(m.id)}"></td><td><span class="model-title" data-no-translate>${html(m.name)}</span><small data-no-translate>${html(m.id)}</small></td><td><input class="factor" type="number" min="0" max="1" step="any" value="${m.base}" aria-label="${html(m.id)} discount"></td><td class="price-source"></td><td><button type="button" class="reset-model">Use inherited price</button>${m.officialPrice?`<details><summary>Siraya list price</summary>${priceDetails(m.officialPrice,html)}<strong>Quoted price</strong>${priceDetails(m.officialPrice,html,true)}</details>`:""}</td></tr>`).join('')}</tbody></table></div>
-  </section><p id="status" role="status"></p>${estimatePanel}<section${canQuote ? '' : ' hidden'}><h2>Review and publish</h2><label>Internal discount reason and estimated usage<textarea id="discount-reason" maxlength="2000"></textarea></label><div class="quote-submit"><span id="count"></span><button class="primary" id="create" type="submit"${canQuote ? '' : ' disabled'}>Publish quote / Request approval</button></div><div id="result" hidden><label>Customer quote link<input id="link" readonly></label><button id="copy" type="button">Copy link</button> <a id="open" target="_blank" rel="noopener">View customer quote</a></div></section></form></div>
+  </section><p id="status" role="status"></p>${estimatePanel}<section${canQuote ? '' : ' hidden'}><h2>Review and publish</h2><label>Internal discount reason and estimated usage<textarea id="discount-reason" maxlength="2000"></textarea></label><p id="quote-status" role="status"></p><div class="quote-submit"><span id="count"></span><button class="primary" id="create" type="submit" aria-describedby="quote-status"${canQuote ? '' : ' disabled'}>Publish quote / Request approval</button></div><div id="result" hidden><label>Customer quote link<input id="link" readonly></label><button id="copy" type="button">Copy link</button> <a id="open" target="_blank" rel="noopener">View customer quote</a></div></section></form></div>
   <script id="pricing-data" type="application/json">${JSON.stringify(models).replace(/</g,'\\u003c')}</script>`;
 }
 export const salesEditorStyles = `
 body.site-app:has(#sales-workbench) main{max-width:none;padding:16px 22px 36px}#sales-workbench{font-size: var(--fs-14);line-height:1.4}body.site-app #sales-workbench h1{font-size:22px;margin:0}.sales-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}#draft-status{font-size: var(--fs-12);color:var(--muted)}
 #sales-workbench section{margin:10px 0;padding:12px;border-radius: var(--radius-md)}#sales-workbench label{font-size: var(--fs-13);font-weight:500}body.site-app #sales-workbench input,body.site-app #sales-workbench select,body.site-app #sales-workbench button{font-size: var(--fs-13);line-height:1.3;padding:5px 8px;border:1px solid var(--field-line);border-radius: var(--radius-sm);min-width:0;height:30px}#sales-workbench input[type=checkbox]{height:16px;width:16px;padding:0;margin:0;flex:0 0 16px}#sales-workbench button{white-space:nowrap}#sales-workbench .primary{border-color:var(--teal)}.quote-settings{display:grid;grid-template-columns:minmax(180px,1fr) 100px minmax(250px,2fr);gap:12px}#sales-workbench label input{margin-top:3px}#sales-workbench .inline{display:flex;align-items:center;gap:6px;white-space:nowrap}#sales-workbench .inline input{margin:0;width:auto}#sales-workbench #batch{width:82px}.draft-tools,.pricing-filters,.pricing-actions,.pricing-help{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.draft-tools{margin:8px 0}.draft-tools select{max-width:340px}.pricing-actions{margin:10px 0 6px}.pricing-help{color:var(--muted);font-size: var(--fs-12);gap:10px}.pricing-help button{margin-left:0}#sales-workbench #search{width:240px}#visible-count{margin-left:auto;font-size: var(--fs-12)}.action-divider{height:20px;border-left:1px solid var(--line);margin:0 4px}#vendor-rules{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}#vendor-rules:empty{display:none}.vendor-rule{display:inline-flex;align-items:center;gap:5px;background:var(--success-bg);border:1px solid var(--field-line);padding:2px 6px;border-radius: var(--radius-sm);font-size: var(--fs-12)}#sales-workbench .vendor-rule button{height:22px;padding:0 4px;border:0;background:transparent}
 #sales-workbench .pricing-group{background:var(--raised)}#sales-workbench .pricing-group input{width:82px}#sales-workbench tr[data-id] td:nth-child(2){padding-left:48px}#sales-workbench .models [hidden]{display:none}
-#sales-workbench .models{max-height:none;height:clamp(320px,calc(100vh - 315px),1000px);margin:8px 0;border:1px solid var(--line);border-radius: var(--radius-sm)}#sales-workbench td,#sales-workbench th{padding:4px 8px;font-size: var(--fs-13);line-height:1.25}#sales-workbench th{height:30px}#sales-workbench td{height:38px}#sales-workbench td input.factor{height:26px;width:82px;padding:3px 7px}#sales-workbench td small{display:inline;margin-left:10px;font-size: var(--fs-11);color:var(--muted)}#sales-workbench td .model-title{font-size: var(--fs-13)}#sales-workbench tr[data-custom=true]{background:var(--info-bg)}#sales-workbench .price-source{font-size: var(--fs-12);color:var(--muted)}#sales-workbench .reset-model{height:24px;padding:2px 6px;font-size: var(--fs-12)}#sales-workbench .quote-submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#sales-workbench #status{margin:0;font-size: var(--fs-13)}#sales-workbench #result{padding:8px;background:var(--success-bg)}#sales-workbench #result label{display:flex;gap:8px;align-items:center}#sales-workbench #result input{flex:1}body:has(#sales-workbench) main>details{margin-top:12px;border:1px solid var(--line);border-radius: var(--radius-md);background:var(--panel);padding:10px}body:has(#sales-workbench) main>details summary{font-size: var(--fs-14);font-weight:600;cursor:pointer}
+#sales-workbench .models{max-height:none;height:clamp(320px,calc(100vh - 315px),1000px);margin:8px 0;border:1px solid var(--line);border-radius: var(--radius-sm)}#sales-workbench td,#sales-workbench th{padding:4px 8px;font-size: var(--fs-13);line-height:1.25}#sales-workbench th{height:30px}#sales-workbench td{height:38px}#sales-workbench td input.factor{height:26px;width:82px;padding:3px 7px}#sales-workbench td small{display:inline;margin-left:10px;font-size: var(--fs-11);color:var(--muted)}#sales-workbench td .model-title{font-size: var(--fs-13)}#sales-workbench tr[data-custom=true]{background:var(--info-bg)}#sales-workbench .price-source{font-size: var(--fs-12);color:var(--muted)}#sales-workbench .reset-model{height:24px;padding:2px 6px;font-size: var(--fs-12)}#sales-workbench .quote-submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#sales-workbench #status{margin:0;font-size:var(--fs-13)}#sales-workbench #quote-status{margin:0;font-size:var(--fs-13)}#sales-workbench #quote-status:not(:empty){margin:8px 0}#sales-workbench #quote-status[data-error]{color:var(--coral)}#sales-workbench #result{padding:8px;background:var(--success-bg)}#sales-workbench #result label{display:flex;gap:8px;align-items:center}#sales-workbench #result input{flex:1}body:has(#sales-workbench) main>details{margin-top:12px;border:1px solid var(--line);border-radius: var(--radius-md);background:var(--panel);padding:10px}body:has(#sales-workbench) main>details summary{font-size: var(--fs-14);font-weight:600;cursor:pointer}
 #sales-workbench{min-width:0}#sales-workbench h2{font-size: var(--fs-17);margin:10px 0}#sales-workbench .pricing-card{margin:10px 0;padding:10px;border:1px solid var(--line);border-radius: var(--radius-md)}#sales-workbench summary{font-weight:650;cursor:pointer}#sales-workbench fieldset{margin:10px 0;border:1px solid var(--line)}.estimate-grid{display:grid;grid-template-columns:minmax(200px,1fr) minmax(0,2fr);gap:24px}.estimate-grid label{margin:8px 0}.estimate-grid select,.estimate-grid input,.estimate-grid canvas{display:block;width:100%}.estimate-grid strong{color:var(--teal);font-size:23px}@media(max-width:850px){.estimate-grid{grid-template-columns:1fr}}@media(min-width:1500px){#sales-workbench .models{height:calc(100vh - 300px)}}@media(max-width:1000px){#sales-workbench td small{display:block;margin:2px 0 0}.quote-settings{grid-template-columns:1fr 90px}.quote-note{grid-column:1/-1}#sales-workbench .models{height:55vh;min-height:300px}.sales-heading{align-items:flex-start;flex-direction:column;gap:4px}body.site-app:has(#sales-workbench) main{padding:12px}#visible-count{margin-left:0}}
 `;
 
@@ -38,11 +38,20 @@ ${vendorChanges.toString()}
 const $=s=>document.querySelector(s),models=JSON.parse($('#pricing-data').textContent),rows=[...document.querySelectorAll('#models tr')],byId=new Map(models.map(m=>[m.id,m]));
 const owner=$('#sales-workbench').dataset.owner,key='siraya:sales:drafts:v2:'+owner;const empty=()=>({customer:'',days:30,note:'',vendors:{},models:{}});let state=empty(),history=[],saved=[],timer;
 function notify(text){$('#status').textContent=text}
+function notifyQuote(text, error=false){
+  const status=$('#quote-status');
+  status.toggleAttribute('data-error',error);
+  status.textContent=text;
+}
+function clearQuoteResult(){
+  $('#result').hidden=true;
+  notifyQuote('');
+}
 function fields(){state.customer=$('#customer').value;const days=Number($('#days').value);if(Number.isInteger(days)&&days>=1&&days<=365)state.days=days;state.note=$('#note').value}
 function storage(){return {version:2,working:state,saved:saved}}
 function persist(){clearTimeout(timer);try{localStorage.setItem(key,JSON.stringify(storage()));$('#draft-status').textContent='Automatically saved in this browser'}catch{$('#draft-status').textContent='Could not save: browser storage is unavailable'}}
 function autoSave(){clearTimeout(timer);timer=setTimeout(persist,350)}
-function checkpoint(){fields();history.push(structuredClone(state));if(history.length>30)history.shift();$('#undo').disabled=false;$('#result').hidden=true}
+function checkpoint(){fields();history.push(structuredClone(state));if(history.length>30)history.shift();$('#undo').disabled=false;clearQuoteResult()}
 function item(id){return state.models[id]??{selected:false,override:null}}
 function matches(m){const query=$('#search').value.trim().toLowerCase();return(!$('#vendor').value||m.vendor===$('#vendor').value)&&(!$('#category').value||m.category===$('#category').value)&&(!query||(m.name+' '+m.id+' '+m.vendor).toLowerCase().includes(query))&&(!$('#selected-only').checked||item(m.id).selected)&&(!$('#custom-only').checked||item(m.id).override!==null)}
 function scope(){return models.filter(m=>$('#scope').value==='selected'?item(m.id).selected:matches(m)&&($('#scope').value!=='selected-filtered'||item(m.id).selected))}
@@ -119,8 +128,8 @@ function factor(){const n=$('#batch').value===''?null:Number($('#batch').value);
 $('#apply').onclick=()=>{const n=factor(),targets=scope();if(n===null)return;if(!targets.length)return notify('No models in the current scope');checkpoint();for(const m of targets)state.models[m.id]={selected:$('#auto-select').checked||item(m.id).selected,override:n};render();persist();notify('Bulk pricing saved')};
 $('#reset-prices').onclick=()=>{const targets=scope();if(!targets.length)return;checkpoint();for(const m of targets)state.models[m.id]={...item(m.id),override:null};render();persist()};
 for(const [id,selected] of [['select',true],['clear',false]])$('#'+id).onclick=()=>{const targets=models.filter(matches);if(!targets.length)return;checkpoint();for(const m of targets)state.models[m.id]={...item(m.id),selected};render();persist()};
-for(const id of ['customer','days','note'])$('#'+id).addEventListener('input',()=>{fields();$('#result').hidden=true;autoSave()});
-$('#undo').onclick=()=>{if(!history.length)return;state=history.pop();renderFields();render();persist()};
+for(const id of ['customer','days','note'])$('#'+id).addEventListener('input',()=>{fields();clearQuoteResult();autoSave()});
+$('#undo').onclick=()=>{if(!history.length)return;state=history.pop();clearQuoteResult();renderFields();render();persist()};
 $('#save-draft').onclick=()=>{fields();try{restoreDraft(state,models)}catch{return notify('Enter a valid number of days')}if(saved.length>=30)return notify('You can save up to 30 drafts');const name=(state.customer||'Untitled draft')+' · '+new Date().toLocaleString();saved.unshift({id:crypto.randomUUID(),name,draft:structuredClone(state)});list();$('#draft-list').value=saved[0].id;persist();notify('Draft saved. Continue configuring other model families.')};
 $('#load-draft').onclick=()=>{const d=saved.find(d=>d.id===$('#draft-list').value);if(!d)return;checkpoint();state=restoreDraft(d.draft,models);renderFields();render();persist();notify('Draft loaded')};
 $('#new-draft').onclick=()=>{checkpoint();state=empty();renderFields();render();persist();notify('New draft created. Use Undo to restore the previous draft.')};
@@ -186,7 +195,40 @@ document.querySelectorAll('[data-revise]').forEach(b=>action(b,async()=>{
   for(const c of q.items)state.models[c.id]={selected:true,override:c.factor};
   renderFields();render();persist();window.scrollTo(0,0);notify('Revision draft loaded');
 }));
-$('#form').onsubmit=async e=>{e.preventDefault();if($('#create').disabled)return;fields();const selected=models.filter(m=>item(m.id).selected);if(!selected.length)return notify('Select at least one model');$('#create').disabled=true;$('#result').hidden=true;notify('Saving quote…');try{const response=await fetch('/sales/quotes',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId:state.parentId,templateId:state.templateId,customer:state.customer,days:state.days,note:state.note,discountReason:$('#discount-reason').value,items:selected.map(m=>({id:m.id,factor:effectiveFactor(m,state)}))})});const data=await response.json();if(!response.ok)throw Error(data.error);if(data.status==='pending'){notify('Submitted for product approval. The link will appear in recent quotes after approval.');persist();return}$('#link').value=data.url;$('#open').href=data.url;$('#result').hidden=false;persist();notify('Quote saved. Share the link directly. Refresh to see the latest quote history.')}catch(e){notify(e.message||'Could not save. Please try again.')}finally{$('#create').disabled=false}};
-$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#link').value);notify('Link copied')}catch{$('#link').select();notify('Please copy the selected link')}};
+$('#form').onsubmit=async event=>{
+  event.preventDefault();
+  const submit=$('#create');
+  if(submit.disabled)return;
+  fields();
+  const items=picked();
+  if(!items.length){
+    notifyQuote('Select at least one model',true);
+    return;
+  }
+  submit.disabled=true;
+  $('#result').hidden=true;
+  notifyQuote('Saving quote…');
+  try{
+    const data=await post('/sales/quotes',{
+      parentId:state.parentId,templateId:state.templateId,customer:state.customer,days:state.days,
+      note:state.note,discountReason:$('#discount-reason').value,items
+    });
+    if(data.status==='pending'){
+      notifyQuote('Submitted for product approval. The link will appear in recent quotes after approval.');
+      persist();
+      return;
+    }
+    $('#link').value=data.url;
+    $('#open').href=data.url;
+    $('#result').hidden=false;
+    persist();
+    notifyQuote('Quote saved. Refresh to see the latest quote history.');
+  }catch(error){
+    notifyQuote(error.message||'Could not save. Please try again.',true);
+  }finally{
+    submit.disabled=false;
+  }
+};
+$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#link').value);notifyQuote('Link copied')}catch{$('#link').select();notifyQuote('Please copy the selected link')}};
 document.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const r=await fetch('/sales/quotes/'+b.dataset.revoke,{method:'DELETE'});if(!r.ok)throw Error('Could not revoke quote');location.reload()}catch(e){notify(e.message);b.disabled=false}});
 })();`;
