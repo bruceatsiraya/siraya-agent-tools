@@ -5,7 +5,11 @@ import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
 import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
-interface Template { id:number; name:string; display_name:string; version:number; description:string; items_json:string; retired:number }
+interface Template {
+  id:number; name:string; display_name:string; version:number; description:string; items_json:string; retired:number;
+  author:string; published_at:string|null; operation:string|null; restored_from_id:number|null;
+  retired_by?:string|null; retired_at?:string|null;
+}
 const latestTemplate = 't.version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name)';
 type TemplateItem = {id:string;factor:number};
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
@@ -75,13 +79,20 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const template = results.find(t=>String(t.id)===edit);
     if (edit !== null && !template) return json({error:'Open the latest template version to edit it.'},404);
     const historyId = url.searchParams.get('history');
-    const history = historyId === null ? [] : (await db.prepare(`SELECT * FROM sales_templates
-      WHERE name=(SELECT name FROM sales_templates WHERE id=?) ORDER BY version DESC`).bind(historyId).all<Template>()).results;
+    const history = historyId === null ? [] : (await db.prepare(`SELECT t.*,r.actor AS retired_by,r.retired_at
+      FROM sales_templates t LEFT JOIN sales_template_retirements r ON r.template_id=t.id
+      WHERE t.name=(SELECT name FROM sales_templates WHERE id=?) ORDER BY t.version DESC`).bind(historyId).all<Template>()).results;
     if (historyId !== null && !history.length) return json({error:'Template history not found.'},404);
     const previewId = url.searchParams.get('preview');
     const preview = history.slice(1).find(t=>String(t.id)===previewId);
     if (previewId !== null && !preview) return json({error:'Select an older version from this template’s history.'},404);
-    return page('Pricing management', templateManagement(results, await loadRows(), template, history, preview));
+    const compareId = url.searchParams.get('compare');
+    const compareIndex = history.findIndex(t=>String(t.id)===compareId);
+    const compare = history[compareIndex];
+    const previous = compareIndex < 0 ? undefined : history[compareIndex+1];
+    if (compareId !== null && (!compare || !previous)) return json({error:'Select a version with a previous publication.'},404);
+    return page('Pricing management', templateManagement(results, await loadRows(), template, history, preview,
+      compare && previous ? {compare,previous} : undefined));
   }
   const restoreTemplate = url.pathname.match(/^\/sales\/templates\/(\d+)\/restore$/);
   if (request.method === 'POST' && restoreTemplate) {
@@ -103,11 +114,11 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
       FROM sales_templates old JOIN sales_templates t ON t.name=old.name
       WHERE old.id=? AND t.id=? AND old.version<t.version AND ${latestTemplate}
       )
-      INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
-      SELECT name,version,display_name,items_json,?,description FROM candidate
+      INSERT INTO sales_templates(name,version,display_name,items_json,author,description,published_at,operation,restored_from_id)
+      SELECT name,version,display_name,items_json,?,description,?,'restored',? FROM candidate
       WHERE (? IS NULL OR display_name=?)
       RETURNING id,version,display_name`)
-      .bind(sourceId,body.expectedId,identity.username,body.expectedName??null,body.expectedName??null)
+      .bind(sourceId,body.expectedId,identity.username,new Date().toISOString(),sourceId,body.expectedName??null,body.expectedName??null)
       .first<{id:number;version:number;display_name:string}>();
     if (!restored) return json({error:'The template changed or the source is not an older version. Open the preview again.'},409);
     return json(restored,201);
@@ -127,8 +138,12 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     try{
       const body=await request.json() as {name:string;description?:string;items:unknown;id:number;expectedId?:number|null;effectiveAt?: string};
       if(url.pathname==='/sales/retire') {
-        const result = await db.prepare(`UPDATE sales_templates AS t SET retired=1 WHERE id=? AND retired=0 AND ${latestTemplate}`)
-          .bind(body.id).run();
+        const eligible = `id=? AND retired=0 AND ${latestTemplate}`;
+        const [,result] = await db.batch([
+          db.prepare(`INSERT INTO sales_template_retirements(template_id,actor,retired_at)
+            SELECT id,?,? FROM sales_templates t WHERE ${eligible}`).bind(identity.username,new Date().toISOString(),body.id),
+          db.prepare(`UPDATE sales_templates AS t SET retired=1 WHERE ${eligible}`).bind(body.id)
+        ]);
         if (!result.meta.changes) return json({error:'The template changed. Reload and try again.'},409);
       }
       else {
@@ -142,18 +157,26 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
           if (body.expectedId != null && (!Number.isSafeInteger(body.expectedId) || body.expectedId < 1)) {
             throw Error('Select a valid template version.');
           }
-          const result = await db.prepare(`WITH current_versions AS (
-              SELECT t.id,t.name,t.display_name,t.version FROM sales_templates t WHERE ${latestTemplate}
+          const result = await db.prepare(`WITH input(display_name,items_json,description) AS (VALUES (?,?,?)),
+            current_versions AS (
+              SELECT t.id,t.name,t.display_name,t.version,t.items_json,t.description FROM sales_templates t WHERE ${latestTemplate}
             ), target AS (
               SELECT * FROM current_versions WHERE id=? OR (?=1 AND display_name=?)
             )
-            INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
-            SELECT COALESCE(target.name,?),COALESCE(target.version,0)+1,?,?,?,?
-            FROM (SELECT 1) LEFT JOIN target ON 1=1
+            INSERT INTO sales_templates(name,version,display_name,items_json,author,description,published_at,operation)
+            SELECT COALESCE(target.name,?),COALESCE(target.version,0)+1,input.display_name,input.items_json,?,input.description,?,
+              CASE WHEN target.id IS NULL THEN 'created'
+                WHEN target.display_name=input.display_name THEN 'edited'
+                WHEN target.description<>input.description OR json_array_length(target.items_json)<>json_array_length(input.items_json)
+                  OR EXISTS(SELECT json_extract(value,'$.id'),json_extract(value,'$.factor') FROM json_each(target.items_json)
+                    EXCEPT SELECT json_extract(value,'$.id'),json_extract(value,'$.factor') FROM json_each(input.items_json))
+                  THEN 'renamed_and_edited'
+                ELSE 'renamed' END
+            FROM input LEFT JOIN target ON 1=1
             WHERE (? IS NULL OR target.id IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM current_versions WHERE display_name=? AND id<>COALESCE(target.id,0))`)
-            .bind(body.expectedId??null,Number(body.expectedId===undefined),name,crypto.randomUUID(),name,
-              JSON.stringify(items),identity.username,description,body.expectedId??null,name).run();
+            .bind(name,JSON.stringify(items),description,body.expectedId??null,Number(body.expectedId===undefined),name,
+              crypto.randomUUID(),identity.username,new Date().toISOString(),body.expectedId??null,name).run();
           if (!result.meta.changes) return json({error:'The template name already exists or its version changed. Reload the template list.'},409);
         }else{
           const kind = url.pathname === '/sales/floors' ? 'floor' : url.pathname === '/sales/defaults' ? 'default' : 'public';
@@ -310,7 +333,15 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   }
   return json({error:'not_found'},404);
 }
-function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[], preview?: Template) {
+const singaporeTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'
+});
+const historyTime = (time?:string|null) => time ? `<time datetime="${esc(time)}">${singaporeTime.format(new Date(time))} SGT</time>` : '未記錄';
+const templateOperations: Record<string,string> = {
+  created:'首次發佈',edited:'修改',renamed:'改名',renamed_and_edited:'改名並修改',restored:'恢復舊版'
+};
+function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[],
+  preview?: Template, comparison?: {compare:Template;previous:Template}) {
   const current = history[0];
   const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
   const available = new Set(rows.map(row=>String(row.cells[3])));
@@ -327,14 +358,33 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
       <td>${esc(cells[1])}</td><td>${esc(cells[2])}<small>${esc(id)}</small></td>
       <td><input class="factor" type="number" min="0" max="1" step="any" aria-label="Factor for ${esc(id)}" value="${esc(items.get(id) ?? cells[4] ?? 1)}"></td></tr>`;
   }).join('');
+  const versions = history.map((t,index)=>{
+    const previous = history[index+1];
+    const changes = previous ? templateDifferences(previous,t) : null;
+    const source = t.restored_from_id == null ? undefined : history.find(version=>version.id===t.restored_from_id);
+    return `<tr id="template-version-${t.id}"><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td>
+      <td>${esc(t.author || '未記錄')}</td><td>${historyTime(t.published_at)}</td>
+      <td>${templateOperations[t.operation ?? ''] ?? '未記錄'}${source ? `<small><a href="#template-version-${source.id}">從 v${source.version} 恢復</a></small>` : t.operation==='restored' || !t.operation ? '<small>恢復來源：未記錄</small>' : ''}</td>
+      <td>${changes ? `Added ${changes.filter(c=>c.change==='Added').length} · Removed ${changes.filter(c=>c.change==='Removed').length}
+        · Discount changed ${changes.filter(c=>c.change==='Discount changed').length}
+        <small><a href="?history=${current.id}&amp;compare=${t.id}#version-comparison">Compare with previous version</a></small>` : '—'}</td>
+      <td>${factors(t)}</td><td>${t.id===current.id ? 'Latest version' : `<a href="?history=${current.id}&amp;preview=${t.id}#restore-preview">Preview restoration</a>`}</td></tr>`;
+  }).join('');
+  const retirements = history.filter(t=>t.retired).map(t=>`<tr><td><a href="#template-version-${t.id}">v${t.version}</a></td>
+    <td>停用</td><td>${esc(t.retired_by || '未記錄')}</td><td>${historyTime(t.retired_at)}</td></tr>`).join('');
   return `<nav aria-label="Pricing management"><a href="/sales?mode=pricing">Pricing management</a><a href="/sales/templates#template-editor">New template</a></nav>
     <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
     <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
     ${history.length ? `<section id="template-history"><h2>Version history</h2><div class="scroll">
-      <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Model factors</th><th>Actions</th></tr></thead>
-      <tbody>${history.map(t=>`<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td><td>
-          ${t.id===current.id ? 'Latest version' : `<a href="?history=${current.id}&amp;preview=${t.id}#restore-preview">Preview restoration</a>`}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+      <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Published by</th><th>Published at (SGT)</th>
+      <th>Operation</th><th>Changes from previous version</th><th>Model factors</th><th>Actions</th></tr></thead>
+      <tbody>${versions}</tbody></table></div>
+      ${retirements ? `<h3>Retirement events</h3><div class="scroll"><table><thead><tr><th>Version</th><th>Operation</th><th>Operated by</th><th>Time (SGT)</th></tr></thead><tbody>${retirements}</tbody></table></div>` : ''}
+      </section>` : ''}
+    ${comparison ? `<section id="version-comparison"><h2>Compare template versions</h2>
+      <p>v${comparison.previous.version} · ${esc(comparison.previous.display_name)} → v${comparison.compare.version} · ${esc(comparison.compare.display_name)}</p>
+      ${templateDifferenceTable(comparison.previous,comparison.compare,rows,'Previous factor','Published factor')}</section>` : ''}
     ${preview ? templateRestorePreview(current, preview, templates, rows) : ''}
     <section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
     <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
@@ -400,27 +450,34 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
     </script>`;
 }
 
+function templateDifferences(from: Template, to: Template) {
+  const fromItems = new Map((JSON.parse(from.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
+  const toItems = new Map((JSON.parse(to.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
+  return [...new Set([...fromItems.keys(),...toItems.keys()])].sort().map(id=>{
+    const before = fromItems.get(id);
+    const after = toItems.get(id);
+    const change = before===undefined ? 'Added' : after===undefined ? 'Removed' : before===after ? 'Unchanged' : 'Discount changed';
+    return {id,before,after,change};
+  });
+}
+function templateDifferenceTable(from:Template,to:Template,rows:Rows,fromLabel:string,toLabel:string) {
+  const names = new Map(rows.map(({cells})=>[String(cells[3]),String(cells[2])]));
+  const differences = templateDifferences(from,to).map(({id,before,after,change})=>
+    `<tr><td>${esc(names.get(id) ?? id)}${names.has(id) ? `<small>${esc(id)}</small>` : ''}</td>
+      <td>${before ?? '—'}</td><td>${after ?? '—'}</td><td>${change}</td></tr>`).join('');
+  return `<div class="scroll"><table><thead><tr><th>Model</th><th>${fromLabel}</th><th>${toLabel}</th><th>Change</th></tr></thead>
+    <tbody>${differences || '<tr><td colspan="4">No models in either version</td></tr>'}</tbody></table></div>`;
+}
 function templateRestorePreview(current: Template, old: Template, templates: Template[], rows: Rows) {
-  const currentItems = new Map((JSON.parse(current.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
-  const oldItems = new Map((JSON.parse(old.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
-  const modelNames = new Map(rows.map(({cells})=>[String(cells[3]),String(cells[2])]));
   const nameInUse = templates.some(other=>other.name!==current.name && other.display_name===old.display_name);
   const publishedName = nameInUse ? current.display_name : old.display_name;
-  const differences = [...new Set([...currentItems.keys(),...oldItems.keys()])].sort().map(id=>{
-    const before = currentItems.get(id);
-    const after = oldItems.get(id);
-    const change = before===undefined ? 'Added' : after===undefined ? 'Removed' : before===after ? 'Unchanged' : 'Discount changed';
-    return `<tr><td>${esc(modelNames.get(id) ?? id)}${modelNames.has(id) ? `<small>${esc(id)}</small>` : ''}</td>
-      <td>${before ?? '—'}</td><td>${after ?? '—'}</td><td>${change}</td></tr>`;
-  }).join('');
   return `<section id="restore-preview"><h2>Preview template restoration</h2>
     <p><strong>Current v${current.version}</strong> · ${esc(current.display_name)}<br>
     <strong>Selected v${old.version}</strong> · ${esc(old.display_name)}<br>
     <strong>Will publish as v${current.version+1}</strong> · ${esc(publishedName)}</p>
     ${nameInUse ? '<p>Another template uses the selected name. Publishing keeps the current name.</p>' : ''}
     ${current.retired ? '<p>Publishing will make the template available to Sales again.</p>' : ''}
-    <div class="scroll"><table><thead><tr><th>Model</th><th>Current factor</th><th>Restored factor</th><th>Change on publish</th></tr></thead>
-    <tbody>${differences || '<tr><td colspan="4">No models in either version</td></tr>'}</tbody></table></div>
+    ${templateDifferenceTable(current,old,rows,'Current factor','Restored factor')}
     <div class="tools"><button type="button" class="primary" data-restore="${old.id}" data-latest="${current.id}"
       data-name="${esc(publishedName)}">Publish restored version</button><a href="?history=${current.id}#template-history">Cancel</a></div>
     <p id="restore-feedback" role="status"></p></section>`;

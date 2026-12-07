@@ -161,12 +161,23 @@ async function main() {
     const history = await call('GET', '/sales/templates?history=' + latestTemplate.id, 200, { cookie: reviewer });
     assert.match(history.body, /<td>v2<\/td><td>Isolated Enterprise Plus<\/td>/);
     assert.match(history.body, /<td>v1<\/td><td>Isolated Enterprise<\/td>/);
+    assert.match(history.body, /<td>reviewer<\/td><td><time datetime="[^"]+">[^<]+ SGT<\/time><\/td>/);
+    assert.match(history.body, /首次發佈/);
+    assert.match(history.body, /改名並修改/);
+    assert.match(history.body, /Added 1 · Removed 0\s+· Discount changed 1/);
+    const comparison = await call('GET', '/sales/templates?history=' + latestTemplate.id + '&compare=' + latestTemplate.id, 200, {cookie:reviewer});
+    assert.match(comparison.body, /<td>0\.94<\/td><td>0\.93<\/td><td>Discount changed<\/td>/);
+    const legacy = sqlite.prepare("INSERT INTO sales_templates(name,display_name,version,items_json,author,retired) VALUES ('Legacy audit fixture','Legacy audit fixture',1,'[]','legacy-pm',1)").run().lastInsertRowid;
+    const legacyHistory = await call('GET', '/sales/templates?history=' + legacy, 200, {cookie:reviewer});
+    assert.match(legacyHistory.body, /<td>legacy-pm<\/td><td>未記錄<\/td>\s*<td>未記錄/);
+    assert.match(legacyHistory.body, /<td>停用<\/td><td>未記錄<\/td><td>未記錄<\/td>/);
     const salesPage = await call('GET', '/sales', 200, { cookie: sales });
     assert.match(salesPage.body, /Isolated Enterprise Plus · v2<\/option>/);
     assert.doesNotMatch(salesPage.body, /Isolated Enterprise · v1<\/option>/);
     assert.match(salesPage.body, /<td>Isolated Enterprise · v1<\/td>/);
     assert.match((await call('GET', new URL(JSON.parse(adjusted.body).url).pathname, 200)).body, />0.92</);
     await call('POST', '/sales/retire', 200, { cookie: reviewer, data:{id:latestTemplate.id} });
+    await call('POST', '/sales/retire', 409, { cookie: reviewer, data:{id:latestTemplate.id} });
     assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise Plus · v2<\/option>/);
     assert.match((await call('GET', '/sales/templates', 200, { cookie: reviewer })).body, /Retired/);
     assert.match(history.body, /Preview restoration/);
@@ -193,6 +204,10 @@ async function main() {
     assert.equal(restoredRow.retired, 0);
     await call('POST', restorePath, 409, {cookie:reviewer,data:restoreRequest});
     const restoredSales = await call('GET', '/sales', 200, {cookie:sales});
+    const restoredHistory = await call('GET', '/sales/templates?history=' + restored.id, 200, {cookie:reviewer});
+    assert.match(restoredHistory.body, new RegExp('恢復舊版<small><a href="#template-version-' + firstTemplate.id + '">從 v1 恢復'));
+    assert.match(restoredHistory.body, /Retirement events/);
+    assert.match(restoredHistory.body, /<td>停用<\/td><td>reviewer<\/td><td><time /);
     await call('POST', '/sales/templates', 200, {cookie:reviewer,data:{...template,name:editTemplate.name}});
     const reversePreview = await call('GET', '/sales/templates?history=' + restored.id + '&preview=' + latestTemplate.id, 200, {cookie:reviewer});
     assert.match(reversePreview.body, /<td>—<\/td><td>0\.85<\/td><td>Added<\/td>/);
@@ -202,6 +217,9 @@ async function main() {
     const conflictingRestore = await call('POST', '/sales/templates/' + latestTemplate.id + '/restore', 201,
       {cookie:reviewer,data:{expectedId:restored.id}});
     assert.equal(JSON.parse(conflictingRestore.body).display_name, template.name);
+    const v4 = JSON.parse(conflictingRestore.body);
+    await call('POST', '/sales/templates', 200, {cookie:reviewer,data:{...editTemplate,name:'Isolated Enterprise Final',expectedId:v4.id}});
+    assert.equal(sqlite.prepare('SELECT operation FROM sales_templates WHERE name=? AND version=5').get(firstTemplate.name).operation,'renamed');
     assert.match(restoredSales.body, /Isolated Enterprise · v3<\/option>/);
     assert.match(restoredSales.body, /<td>Isolated Enterprise · v1<\/td>/);
     assert.match(publicCatalog.body, /data-factor="0.9" data-id="gpt-4o-isolated-release-fixture"/);

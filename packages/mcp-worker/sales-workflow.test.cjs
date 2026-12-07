@@ -22,6 +22,7 @@ test('migrated database enforces quote approval, immutable revisions and templat
   migrate('0017_quote_workflow.sql');
   sqlite.prepare("INSERT INTO sales_templates(name,version,items_json,author) VALUES ('Legacy template',1,'[]','pm')").run();
   migrate('0018_template_display_names.sql');
+  migrate('0019_template_history_audit.sql');
   assert.equal(sqlite.prepare("SELECT display_name FROM sales_templates WHERE name='Legacy template'").get().display_name,'Legacy template');
   const db = {
     prepare(sql) {
@@ -91,6 +92,7 @@ test('migrated database enforces quote approval, immutable revisions and templat
     assert.equal((await call('/sales/templates',{name:'Partner',description:'Partner customers',items:[{id:'model',factor}]})).status,200);
   }
   assert.equal(sqlite.prepare('SELECT MAX(version) AS v FROM sales_templates').get().v,2);
+  assert.deepEqual(sqlite.prepare("SELECT operation FROM sales_templates WHERE display_name='Partner' ORDER BY version").all().map(row=>row.operation),['created','edited']);
   role='sales'; username='rep';
   const issued=await call('/sales/quotes',{...quote,templateId:1});
   assert.equal(issued.status,201);
