@@ -133,6 +133,9 @@ async function main() {
       factorShown(before.body, inherited);
       assert.match(before.body, /data-expand>Expand all/);
       assert.match(before.body, /data-group-factor="2"/);
+      assert.match(before.body, /<table><thead><tr><th>Model family \/ Category \/ Model<\/th>/);
+      assert.match(before.body, /data-vendor-filter/);
+      assert.match(before.body, /data-category-filter/);
       for (const script of before.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(script[1]));
       await call('POST', '/sales/' + path, 403, { cookie: sales, data: {items:[{id:model,factor}]} });
       await call('POST', '/sales/' + path, 201, { cookie: bruce, data: {items:[{id:model,factor}]} });

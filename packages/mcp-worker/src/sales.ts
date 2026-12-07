@@ -21,16 +21,37 @@ const pricingTabs = (product:boolean, active:string) => {
     `<a href="${href}" data-pricing-tab="${id}"${active===id?' aria-current="page"':''}>${label}</a>`).join('')}</nav>`;
 };
 const pricingGroupStyles = `
-  .pricing-tabs{gap:6px;border-bottom:1px solid var(--line);margin-bottom:20px}
+  body.site-app #site-main{max-width:none;padding:16px 22px 36px;font-size:var(--fs-14);line-height:1.4;min-width:0}
+  #site-main h1{font-size:22px;margin:0 0 10px}
+  #site-main h2{font-size:var(--fs-17);margin:10px 0}
+  #site-main section{padding:12px;margin:10px 0;border-radius:var(--radius-md)}
+  #site-main .tools{gap:8px}
+  #site-main :is(input,select,button):not([type=checkbox]){font-size:var(--fs-13);min-height:30px;padding:5px 8px;border-radius:var(--radius-sm)}
+  #site-main :is(td,th){padding:4px 8px;font-size:var(--fs-13);line-height:1.25}
+  #site-main th{height:30px;z-index:1}
+  #site-main td{height:38px}
+  #site-main .scroll{border:1px solid var(--line);border-radius:var(--radius-sm);margin:8px 0}
+  #site-main .pricing-tabs{gap:6px;border-bottom:1px solid var(--line);margin-bottom:20px;flex-wrap:nowrap;overflow-x:auto}
   .pricing-tabs a{padding:8px 12px;text-decoration:none;border-bottom:2px solid transparent}
   .pricing-tabs a[aria-current]{border-color:var(--teal);font-weight:700;color:var(--ink)}
-  .price-group{margin:8px 0;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel)}
-  .price-subgroup{margin-left:14px;background:var(--surface)}
-  .price-group summary{cursor:pointer;font-weight:650}
-  .price-group summary small{display:inline;margin-left:8px;font-weight:400}
-  .price-group .group-controls{margin:8px 0}
-  .price-group .group-factor{max-width:110px}
-  .pricing-groups :is(input,button){padding:5px 8px}
+  .pricing-tabs a{white-space:nowrap}
+  .pricing-panel-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+  #site-main .pricing-panel-heading h2{margin:0}
+  .pricing-groups .tools{margin:8px 0}
+  .pricing-groups [type=search]{width:min(100%,240px)}
+  .pricing-count{margin-left:auto}
+  .pricing-inline{display:inline-flex;align-items:center;gap:6px}
+  .pricing-inline input{width:16px;height:16px;margin:0}
+  .pricing-table{max-height:65vh}
+  .pricing-table table{min-width:580px}
+  .pricing-table .pricing-group{background:var(--raised)}
+  #site-main .pricing-table .level-2 button[data-toggle]{margin-left:20px}
+  #site-main .pricing-table td.model-name{padding-left:48px}
+  .pricing-table td small{display:inline;margin-left:8px;font-size:var(--fs-11)}
+  .pricing-table .pricing-group td[data-group-info],.pricing-table .pricing-model td:nth-last-child(2){color:var(--muted)}
+  .pricing-table :is(.group-factor,.factor){width:82px}
+  .pricing-groups [data-group-status]:empty{display:none}
+  @media(max-width:1000px){body.site-app #site-main{padding:12px}.pricing-count{margin-left:0}}
 `;
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
@@ -464,9 +485,10 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
         return;
       }
       const items = selected.map(row=>({id:row.dataset.model,factor:row.querySelector('.factor').valueAsNumber}));
-      const invalid = items.find(item=>!Number.isFinite(item.factor) || item.factor<0 || item.factor>1);
-      if (invalid) {
-        editorFeedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.id + '.';
+    const invalid = items.findIndex(item=>!Number.isFinite(item.factor) || item.factor<0 || item.factor>1);
+      if (invalid!==-1) {
+        selected[invalid].querySelector('.factor').dispatchEvent(new Event('pricing-reveal',{bubbles:true}));
+        editorFeedback.textContent = 'Enter a factor between 0 and 1 for ' + items[invalid].id + '.';
         return;
       }
       save(form.querySelector('[type=submit]'),'/sales/templates',{
@@ -534,7 +556,7 @@ function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSett
     <p>${defaults ? 'These factors are used when Sales starts a quote with default prices.' : 'Quotes below the effective floor require PM approval.'}
     A factor of 0.8 means 80% of list price. Published changes take effect immediately.</p>
     <form id="price-management"><section>
-      <div class="tools"><button class="primary" type="submit">Publish pricing changes</button></div>
+      <div class="pricing-panel-heading"><h2>Models &amp; pricing</h2><button class="primary" type="submit">Publish pricing changes</button></div>
       <p id="price-feedback" role="status">${published?'Pricing changes published.':''}</p>
       ${grouped}
     </section></form>
@@ -552,11 +574,7 @@ function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSett
       }
       const invalid = changed.find(field => !Number.isFinite(field.valueAsNumber) || !field.validity.valid);
       if (invalid) {
-        invalid.closest('tr').hidden = false;
-        const category = invalid.closest('details');
-        category.hidden = category.parentElement.hidden = false;
-        category.open = category.parentElement.open = true;
-        invalid.focus();
+        invalid.dispatchEvent(new Event('pricing-reveal',{bubbles:true}));
         feedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.dataset.model + '.';
         return;
       }
