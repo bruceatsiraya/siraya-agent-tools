@@ -22,7 +22,7 @@ UPDATE admin_users SET can_manage_accounts = 1 WHERE username = ?;
 
 技術在 `/admin/model-release` 記錄驗證。PM 在 `/sales` 選取模型及價格係數，提交公開價或銷售底價提案。另一位 PM 可核准或退回。核准的價格在有效時間到達後生效。新模型還需有官方計費資料，PM 才能發布。技術可在同一頁暫停模型供應。
 
-PM 可從 `/sales` 進入 **Manage default quote prices** 或 **Manage Sales Floor**，直接查看每個模型目前的生效係數和來源，輸入新值後送交另一位 PM 核准。未設定銷售預設係數時沿用目錄係數，未設定 Sales Floor 時沿用銷售預設係數。
+PM 可在 **Pricing Management** 分頁開啟 **Default quote prices**、**Sales Floor** 或 **Custom quote templates**。三頁的配價編輯器均可按供應商和類別摺疊、搜尋與套用群組係數。當次編輯的優先順序為個別模型、類別、供應商。發佈時儲存每個模型的結果，PM 可直接發佈並立即生效。未設定銷售預設係數時沿用目錄係數，未設定 Sales Floor 時沿用銷售預設係數。
 
 PM 可在 **Manage custom quote templates** 查看、建立、修改及停用模板。修改名稱、模型、係數或說明會在同一系列發佈新版本，Sales 立即可選用。**Version history** 顯示每版發佈時的名稱與模型係數。停用後模板會移出 Sales 選單，歷史報價仍顯示當時引用的模板名稱及版本。
 

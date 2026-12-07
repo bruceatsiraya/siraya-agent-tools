@@ -131,17 +131,21 @@ async function main() {
       await call('GET', '/sales/' + path, 403, { cookie: sales });
       const before = await call('GET', '/sales/' + path, 200, { cookie: bruce });
       factorShown(before.body, inherited);
+      assert.match(before.body, /data-expand>Expand all/);
+      assert.match(before.body, /data-group-factor="2"/);
       for (const script of before.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(script[1]));
-      await call('POST', '/sales/' + path, 202, { cookie: bruce, data: {items:[{id:model,factor}]} });
-      const policy = sqlite.prepare('SELECT MAX(id) AS id FROM price_policies').get().id;
-      factorShown((await call('GET', '/sales/' + path, 200, { cookie: bruce })).body, inherited);
-      await call('POST', '/sales/policies/' + policy + '/approve', 200, { cookie: reviewer, data: {} });
+      await call('POST', '/sales/' + path, 403, { cookie: sales, data: {items:[{id:model,factor}]} });
+      await call('POST', '/sales/' + path, 201, { cookie: bruce, data: {items:[{id:model,factor}]} });
       factorShown((await call('GET', '/sales/' + path, 200, { cookie: bruce })).body, factor);
     }
     const publicCatalog = await call('GET', '/model-list', 200);
     await call('GET', '/sales/templates', 403, { cookie: sales });
     const management = await call('GET', '/sales/templates', 200, { cookie: reviewer });
     assert.match(management.body, /New template/);
+    assert.doesNotMatch(management.body, /id="template-form"/);
+    const newTemplate = await call('GET', '/sales/templates?new=1', 200, { cookie: reviewer });
+    assert.match(newTemplate.body, /data-group-factor="1"/);
+    assert.match(newTemplate.body, /data-collapse>Collapse all/);
     for (const script of management.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(script[1]));
     const template = {name:'Isolated Enterprise',description:'Enterprise accounts',items:[{id:model,factor:0.94}],expectedId:null};
     await call('POST', '/sales/templates', 403, { cookie: sales, data: template });

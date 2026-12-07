@@ -76,14 +76,12 @@ test('migrated database enforces quote approval, immutable revisions and templat
   role='technical';
   assert.equal((await call('/sales/quotes',quote)).status,403);
   role='product'; username='pm';
-  assert.equal((await call('/sales/floors',{items})).status,202);
+  assert.equal((await call('/sales/floors',{items})).status,201);
   assert.equal((await call('/sales/policies/1/approve',{})).status,409);
   username='pm-reviewer';
-  assert.equal((await call('/sales/policies/1/approve',{})).status,200);
+  assert.equal((await call('/sales/policies/1/approve',{})).status,409);
   username='pm';
-  assert.equal((await call('/sales/defaults',{items:[{id:'model',factor:0.85}]})).status,202);
-  username='pm-reviewer';
-  assert.equal((await call('/sales/policies/2/approve',{})).status,200);
+  assert.equal((await call('/sales/defaults',{items:[{id:'model',factor:0.85}]})).status,201);
   const settings = await release.priceSettings(db);
   assert.equal(settings.salesDefault.get('model'),0.85);
   assert.equal(settings.floor.get('model'),0.7);

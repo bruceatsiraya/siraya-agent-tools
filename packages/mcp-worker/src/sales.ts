@@ -4,6 +4,7 @@ import { siteSidebar, siteStyles } from "./site-shell.js";
 import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
 import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
+import { pricingGroups } from './pricing-groups.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
 interface Template {
   id:number; name:string; display_name:string; version:number; description:string; items_json:string; retired:number;
@@ -12,13 +13,32 @@ interface Template {
 }
 const latestTemplate = 't.version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name)';
 type TemplateItem = {id:string;factor:number};
+const pricingTabs = (product:boolean, active:string) => {
+  const tabs = [['workbench','/sales','Pricing workbench'],['history','/sales?view=history','Quote history']];
+  if (product) tabs.push(['defaults','/sales/defaults','Default quote prices'],['floors','/sales/floors','Sales Floor'],
+    ['templates','/sales/templates','Custom quote templates'],['policies','/sales?view=policies','Price policy approvals']);
+  return `<nav class="pricing-tabs" aria-label="Pricing management">${tabs.map(([id,href,label])=>
+    `<a href="${href}" data-pricing-tab="${id}"${active===id?' aria-current="page"':''}>${label}</a>`).join('')}</nav>`;
+};
+const pricingGroupStyles = `
+  .pricing-tabs{gap:6px;border-bottom:1px solid var(--line);margin-bottom:20px}
+  .pricing-tabs a{padding:8px 12px;text-decoration:none;border-bottom:2px solid transparent}
+  .pricing-tabs a[aria-current]{border-color:var(--teal);font-weight:700;color:var(--ink)}
+  .price-group{margin:8px 0;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel)}
+  .price-subgroup{margin-left:14px;background:var(--surface)}
+  .price-group summary{cursor:pointer;font-weight:650}
+  .price-group summary small{display:inline;margin-left:8px;font-weight:400}
+  .price-group .group-controls{margin:8px 0}
+  .price-group .group-factor{max-width:110px}
+  .pricing-groups :is(input,button){padding:5px 8px}
+`;
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), {status, headers:{'content-type':'application/json','cache-control':'no-store'}});
-export function validateQuote(input: unknown, rows: Rows) {
+export function validateQuote(input: unknown, rows: Rows, maxModels = 500) {
   const b = input as {customer?: unknown; days?: unknown; note?: unknown; items?: unknown};
-  if (!b || typeof b.customer !== 'string' || !b.customer.trim() || b.customer.length > 120 || typeof b.days !== 'number' || !Number.isInteger(b.days) || b.days < 1 || b.days > 365 || typeof b.note !== 'string' || b.note.length > 2000 || !Array.isArray(b.items) || !b.items.length || b.items.length > 500) throw new Error('Enter a customer name, a validity of 1–365 days, and at least one model.');
+  if (!b || typeof b.customer !== 'string' || !b.customer.trim() || b.customer.length > 120 || typeof b.days !== 'number' || !Number.isInteger(b.days) || b.days < 1 || b.days > 365 || typeof b.note !== 'string' || b.note.length > 2000 || !Array.isArray(b.items) || !b.items.length || b.items.length > maxModels) throw new Error('Enter a customer name, a validity of 1–365 days, and at least one model.');
   const byId = new Map(rows.map(r => [String(r.cells[3]), r.officialPrice ? [...r.cells,priceSummary(r.officialPrice)] : r.cells])); const seen = new Set<string>();
   const cells = b.items.map((item: {id?: unknown; factor?: unknown}) => {
     if (!item || typeof item.id !== 'string' || seen.has(item.id) || !byId.has(item.id) || typeof item.factor !== 'number' || !Number.isFinite(item.factor) || item.factor < 0 || item.factor > 1) throw new Error('Invalid model or discount. Discount factors must be between 0 and 1.');
@@ -70,7 +90,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   if (request.method === 'GET' && ['/sales/defaults','/sales/floors'].includes(url.pathname)) {
     if (!product) return json({error:'PM approval access required'},403);
     const [rows, prices] = await Promise.all([loadRows(true), settings]);
-    return page('Pricing management', priceManagement(rows, prices, url.pathname === '/sales/defaults'));
+    return page('Pricing management', priceManagement(rows, prices, url.pathname === '/sales/defaults',url.searchParams.has('published')));
   }
   if (url.pathname === '/sales/templates' && request.method === 'GET') {
     if (!product) return json({error:'PM account required'},403);
@@ -91,7 +111,9 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const compare = history[compareIndex];
     const previous = compareIndex < 0 ? undefined : history[compareIndex+1];
     if (compareId !== null && (!compare || !previous)) return json({error:'Select a version with a previous publication.'},404);
-    return page('Pricing management', templateManagement(results, await loadRows(), template, history, preview,
+    const editing = !!template || url.searchParams.get('new') === '1';
+    const rows = editing || preview || compare ? await loadRows() : [];
+    return page('Pricing management', templateManagement(results, rows, template, history, editing, preview,
       compare && previous ? {compare,previous} : undefined));
   }
   const restoreTemplate = url.pathname.match(/^\/sales\/templates\/(\d+)\/restore$/);
@@ -148,7 +170,9 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
       }
       else {
         const rows=await loadRows(url.pathname !== '/sales/templates');
-        const items=validateQuote({customer:'Configure',days:1,note:'',items:body.items},rows).cells.map(c=>({id:String(c[3]),factor:Number(c[4])}));
+        const directPricing = url.pathname === '/sales/defaults' || url.pathname === '/sales/floors';
+        const items=validateQuote({customer:'Configure',days:1,note:'',items:body.items},rows,directPricing?rows.length:500)
+          .cells.map(c=>({id:String(c[3]),factor:Number(c[4])}));
         if(url.pathname==='/sales/templates'){
           const name=body.name.trim();
           if(!name || name.length>100) throw Error('Enter a template name (up to 100 characters)');
@@ -180,11 +204,18 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
           if (!result.meta.changes) return json({error:'The template name already exists or its version changed. Reload the template list.'},409);
         }else{
           const kind = url.pathname === '/sales/floors' ? 'floor' : url.pathname === '/sales/defaults' ? 'default' : 'public';
+          const now = new Date().toISOString();
+          if (kind !== 'public') {
+            await db.prepare(`INSERT INTO price_policies(items_json,effective_at,created_by,created_at,status,reviewed_by,reviewed_at)
+              VALUES(?,?,?,?,'approved',?,?)`)
+              .bind(JSON.stringify(items.map(item=>({...item,kind}))),now,identity.username,now,identity.username,now).run();
+            return json({status:'published'},201);
+          }
           const effective = body.effectiveAt ? new Date(body.effectiveAt) : new Date();
           if (!Number.isFinite(effective.getTime()) || (body.effectiveAt && !body.effectiveAt.endsWith('Z'))) {
             throw Error('Enter an effective date as a UTC timestamp.');
           }
-          if (kind === 'public' && items.some(item => item.factor === 0)) throw Error('Public prices must be greater than zero.');
+          if (items.some(item => item.factor === 0)) throw Error('Public prices must be greater than zero.');
           await db.prepare('INSERT INTO price_policies(items_json,effective_at,created_by,created_at) VALUES(?,?,?,?)')
             .bind(JSON.stringify(items.map(item => ({...item,kind}))),effective.toISOString(),identity.username,new Date().toISOString()).run();
           return json({status:'pending'},202);
@@ -243,6 +274,9 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     return json({error:'PM approval access required'},403);
   }
   if (url.pathname === '/sales' && request.method === 'GET') {
+    const view = url.searchParams.get('view');
+    const active = view==='policies' && product ? 'policies' :
+      view==='history' || ['q','status','page'].some(key=>url.searchParams.has(key)) ? 'history' : 'workbench';
     const pricingMode = product && (!canQuote || url.searchParams.get('mode') === 'pricing');
     const rows = await loadRows(pricingMode);
     const search = (url.searchParams.get('q') ?? '').trim().slice(0,120);
@@ -284,14 +318,22 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     }).join('');
     const switchMode = superAdmin ? `<p><a href="${pricingMode ? '/sales' : '/sales?mode=pricing'}">${pricingMode ? 'Open quote workbench' : 'Open catalog pricing workbench'}</a></p>` : '';
     const historyLink = (offset:number) => '?' + esc(new URLSearchParams({q:search,status:statusFilter,page:String(pageNumber+offset),mode:url.searchParams.get('mode') ?? ''}).toString());
-    const managementLinks = product ? '<nav aria-label="Pricing settings"><a href="/sales/defaults">Manage default quote prices</a><a href="/sales/floors">Manage Sales Floor</a><a href="/sales/templates">Manage custom quote templates</a></nav>' : '';
-    return page('Pricing management', `${switchMode}${managementLinks}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
-      <section><h2>Quote history</h2><form class="tools" method="get">
+    return page('Pricing management', `${pricingTabs(product,active)}
+      <div data-pricing-panel="workbench"${active==='workbench'?'':' hidden'}>${switchMode}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}</div>
+      ${product ? `<div data-pricing-panel="policies"${active==='policies'?'':' hidden'}>${policyPanel}</div>` : ''}
+      <section data-pricing-panel="history"${active==='history'?'':' hidden'}><h2>Quote history</h2><form class="tools" method="get">
       <input type="hidden" name="mode" value="${esc(url.searchParams.get('mode'))}"><input aria-label="Search quotes" name="q" value="${esc(search)}" placeholder="Customer, owner, or quote series">
       <select name="status" aria-label="Quote status">${Object.entries({'':'All statuses',pending:'Awaiting approval',issued:'Issued',returned:'Returned',draft:'Draft',revoked:'Revoked'}).map(([value,label])=>`<option value="${value}" ${statusFilter===value?'selected':''}>${label}</option>`).join('')}</select><button>Filter</button>
       ${product ? '<a href="?status=pending">PM review queue</a>' : ''}</form>
       <div class="scroll"><table><thead><tr><th>Customer / version</th><th>Owner</th><th>Template</th><th>Created</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead><tbody>${history || '<tr><td colspan="7">No matching quotes</td></tr>'}</tbody></table></div>
-      <nav>${pageNumber>1?`<a href="${historyLink(-1)}">Previous</a>`:''} Page ${pageNumber} ${saved.results.length>pageSize?`<a href="${historyLink(1)}">Next</a>`:''}</nav></section><script>${salesEditorScript}</script>`);
+      <nav>${pageNumber>1?`<a href="${historyLink(-1)}">Previous</a>`:''} Page ${pageNumber} ${saved.results.length>pageSize?`<a href="${historyLink(1)}">Next</a>`:''}</nav></section>
+      <script>${salesEditorScript}
+      for (const button of document.querySelectorAll('[data-revise]')) button.addEventListener('click',()=>{
+        document.querySelector('[data-pricing-panel="history"]').hidden = true;
+        document.querySelector('[data-pricing-panel="workbench"]').hidden = false;
+        document.querySelector('[data-pricing-tab="history"]').removeAttribute('aria-current');
+        document.querySelector('[data-pricing-tab="workbench"]').setAttribute('aria-current','page');
+      });</script>`);
   }
   if (url.pathname === '/sales/quotes' && request.method === 'POST') {
     if (!canQuote) return json({error:'Sales account required'},403);
@@ -340,7 +382,7 @@ const historyTime = (time?:string|null) => time ? `<time datetime="${esc(time)}"
 const templateOperations: Record<string,string> = {
   created:'首次發佈',edited:'修改',renamed:'改名',renamed_and_edited:'改名並修改',restored:'恢復舊版'
 };
-function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[],
+function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[], editing:boolean,
   preview?: Template, comparison?: {compare:Template;previous:Template}) {
   const current = history[0];
   const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
@@ -352,12 +394,11 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
     <td>${t.retired ? 'Retired' : 'Published'}</td><td><a href="?edit=${t.id}#template-editor">Edit</a>
     <a href="?history=${t.id}#template-history">Version history</a>
     ${t.retired ? '' : `<button type="button" data-retire="${t.id}" data-name="${esc(t.display_name)}">Retire</button>`}</td></tr>`).join('');
-  const models = rows.map(({cells})=>{
+  const models = pricingGroups(rows.map(({cells})=>{
     const id = String(cells[3]);
-    return `<tr data-model="${esc(id)}"><td><input type="checkbox" aria-label="Include ${esc(id)}" ${items.has(id)?'checked':''}></td>
-      <td>${esc(cells[1])}</td><td>${esc(cells[2])}<small>${esc(id)}</small></td>
-      <td><input class="factor" type="number" min="0" max="1" step="any" aria-label="Factor for ${esc(id)}" value="${esc(items.get(id) ?? cells[4] ?? 1)}"></td></tr>`;
-  }).join('');
+    return {id,vendor:String(cells[1]),category:String(cells[5] ?? 'Other'),name:String(cells[2]),
+      factor:items.get(id) ?? (typeof cells[4]==='number' ? cells[4] : 1),selected:items.has(id)};
+  }),true);
   const versions = history.map((t,index)=>{
     const previous = history[index+1];
     const changes = previous ? templateDifferences(previous,t) : null;
@@ -372,9 +413,9 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
   }).join('');
   const retirements = history.filter(t=>t.retired).map(t=>`<tr><td><a href="#template-version-${t.id}">v${t.version}</a></td>
     <td>停用</td><td>${esc(t.retired_by || '未記錄')}</td><td>${historyTime(t.retired_at)}</td></tr>`).join('');
-  return `<nav aria-label="Pricing management"><a href="/sales?mode=pricing">Pricing management</a><a href="/sales/templates#template-editor">New template</a></nav>
+  return `${pricingTabs(true,'templates')}<nav aria-label="Template actions"><a href="/sales/templates?new=1#template-editor">New template</a>${editing?'<a href="/sales/templates">Cancel editing</a>':''}</nav>
     <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
-    <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
+    <section${editing?' hidden':''}><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
     ${history.length ? `<section id="template-history"><h2>Version history</h2><div class="scroll">
       <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Published by</th><th>Published at (SGT)</th>
@@ -386,26 +427,21 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
       <p>v${comparison.previous.version} · ${esc(comparison.previous.display_name)} → v${comparison.compare.version} · ${esc(comparison.compare.display_name)}</p>
       ${templateDifferenceTable(comparison.previous,comparison.compare,rows,'Previous factor','Published factor')}</section>` : ''}
     ${preview ? templateRestorePreview(current, preview, templates, rows) : ''}
-    <section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
+    ${editing?`<section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
     <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
     <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.display_name)}"></label>
     <label>Description<input name="description" maxlength="500" value="${esc(template?.description)}"></label></div>
     <p>Publishing makes this version available to Sales immediately. A factor of 0.8 means 80% of list price.</p>
     ${unavailable.length ? `<p>Unavailable models omitted from the next version: ${unavailable.map(esc).join(', ')}.</p>` : ''}
-    <div class="tools"><input type="search" id="template-search" aria-label="Search models" placeholder="Search model, ID, or vendor">
-    <button class="primary" type="submit">${template?'Publish new version':'Publish template'}</button></div>
+    <div class="tools"><button class="primary" type="submit">${template?'Publish new version':'Publish template'}</button></div>
     <p id="template-editor-feedback" role="status"></p>
-    <div class="scroll models"><table><thead><tr><th>Include</th><th>Vendor</th><th>Model</th><th>Discount factor</th></tr></thead><tbody>${models}</tbody></table></div>
-    </form></section>
+    ${models}
+    </form></section>`:''}
     <script>
     const form = document.querySelector('#template-form');
-    const rows = Array.from(form.querySelectorAll('[data-model]'));
+    const rows = form ? Array.from(form.querySelectorAll('tr[data-model]')) : [];
     const listFeedback = document.querySelector('#template-feedback');
     const editorFeedback = document.querySelector('#template-editor-feedback');
-    document.querySelector('#template-search').oninput = event => {
-      const search = event.target.value.trim().toLowerCase();
-      for (const row of rows) row.hidden = !row.textContent.toLowerCase().includes(search);
-    };
     async function save(button, path, body, feedback) {
       button.disabled = true;
       feedback.textContent = 'Saving…';
@@ -419,7 +455,7 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
         button.disabled = false;
       }
     }
-    form.onsubmit = event => {
+    if(form) form.onsubmit = event => {
       event.preventDefault();
       const name = form.elements.templateName.value.trim();
       const selected = rows.filter(row=>row.querySelector('input[type=checkbox]').checked);
@@ -433,7 +469,7 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
         editorFeedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.id + '.';
         return;
       }
-      save(form.querySelector('button'),'/sales/templates',{
+      save(form.querySelector('[type=submit]'),'/sales/templates',{
         name,description:form.elements.description.value,items,expectedId:Number(form.dataset.version)||null
       },editorFeedback);
     };
@@ -483,44 +519,29 @@ function templateRestorePreview(current: Template, old: Template, templates: Tem
     <p id="restore-feedback" role="status"></p></section>`;
 }
 
-function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSettings>>, defaults: boolean) {
+function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSettings>>, defaults: boolean, published:boolean) {
   const title = defaults ? 'Default quote prices' : 'Sales Floor';
-  const records = rows.map(({cells}) => {
+  const grouped = pricingGroups(rows.map(({cells}) => {
     const id = String(cells[3]);
     const base = typeof cells[4] === 'number' ? cells[4] : 1;
     const configured = (defaults ? prices.salesDefault : prices.floor).get(id);
     const current = configured ?? base;
     const source = configured !== undefined ? 'Pricing policy' : defaults ? 'Catalog price' : 'Default quote price';
-    return `<tr><td>${esc(cells[1])}</td><td>${esc(cells[2])}<small>${esc(id)}</small></td>
-      <td>${esc(current)}<small>${source}</small></td>
-      <td><input class="factor" type="number" min="0" max="1" step="any" value="${esc(current)}"
-        aria-label="New factor for ${esc(id)}" data-model="${esc(id)}"></td></tr>`;
-  }).join('');
-  return `<nav aria-label="Pricing management"><a href="/sales?mode=pricing">Pricing management</a>
-    <a href="${defaults ? '/sales/floors' : '/sales/defaults'}">${defaults ? 'Sales Floor' : 'Default quote prices'}</a>
-    <a href="/sales?mode=pricing#price-policy-approvals">Price policy approvals</a></nav>
+    return {id,vendor:String(cells[1]),category:String(cells[5] ?? 'Other'),name:String(cells[2]),factor:current,source};
+  }));
+  return `${pricingTabs(true,defaults?'defaults':'floors')}
     <h1>${title}</h1>
     <p>${defaults ? 'These factors are used when Sales starts a quote with default prices.' : 'Quotes below the effective floor require PM approval.'}
-    A factor of 0.8 means 80% of list price. Changes take effect after another PM approves them and the effective time is reached.</p>
+    A factor of 0.8 means 80% of list price. Published changes take effect immediately.</p>
     <form id="price-management"><section>
-      <div class="tools"><input type="search" id="price-search" aria-label="Search models" placeholder="Search model, ID, or vendor">
-        <label>Effective at (local time)<input type="datetime-local" name="effectiveAt"></label>
-        <button class="primary" type="submit">Submit changes for approval</button></div>
-      <p id="price-feedback" role="status"></p>
-      <div class="scroll"><table><thead><tr><th>Vendor</th><th>Model</th><th>Effective factor</th><th>New factor</th></tr></thead>
-      <tbody>${records || '<tr><td colspan="4">No models available</td></tr>'}</tbody></table></div>
+      <div class="tools"><button class="primary" type="submit">Publish pricing changes</button></div>
+      <p id="price-feedback" role="status">${published?'Pricing changes published.':''}</p>
+      ${grouped}
     </section></form>
     <script>
     const form = document.querySelector('#price-management');
     const feedback = document.querySelector('#price-feedback');
-    const fields = Array.from(form.querySelectorAll('[data-model]'));
-    document.querySelector('#price-search').oninput = event => {
-      const search = event.target.value.trim().toLowerCase();
-      for (const field of fields) {
-        const row = field.closest('tr');
-        row.hidden = !row.textContent.toLowerCase().includes(search);
-      }
-    };
+    const fields = Array.from(form.querySelectorAll('input[data-model]'));
     form.noValidate = true;
     form.onsubmit = async event => {
       event.preventDefault();
@@ -532,26 +553,26 @@ function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSett
       const invalid = changed.find(field => !Number.isFinite(field.valueAsNumber) || !field.validity.valid);
       if (invalid) {
         invalid.closest('tr').hidden = false;
+        const category = invalid.closest('details');
+        category.hidden = category.parentElement.hidden = false;
+        category.open = category.parentElement.open = true;
         invalid.focus();
         feedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.dataset.model + '.';
         return;
       }
-      const button = form.querySelector('button');
+      const button = form.querySelector('[type=submit]');
       button.disabled = true;
       feedback.textContent = 'Submitting pricing changes…';
       try {
-        const effective = form.elements.effectiveAt.value;
         const response = await fetch(location.pathname, {
           method: 'POST', headers: {'content-type':'application/json'},
           body: JSON.stringify({
-            items: changed.map(field => ({id:field.dataset.model,factor:field.valueAsNumber})),
-            effectiveAt: effective ? new Date(effective).toISOString() : undefined
+            items: changed.map(field => ({id:field.dataset.model,factor:field.valueAsNumber}))
           })
         });
         const result = await response.json();
         if (!response.ok) throw Error(result.error);
-        for (const field of changed) field.value = field.defaultValue;
-        feedback.textContent = 'Submitted for approval. The effective prices above reflect the last page load.';
+        location.replace(location.pathname+'?published=1');
       } catch (error) {
         feedback.textContent = error.message || 'Could not submit pricing changes.';
       } finally {
@@ -568,5 +589,6 @@ function table(names: string[], cells: Cell[][]) {
   return `<div class="scroll"><table><thead><tr>${names.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${cells.map(row=>`<tr>${row.map(c=>`<td data-no-translate style="white-space:pre-line">${esc(c ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;}
 function page(title: string, body: string, status=200) {
   const internal = title === "Pricing management";
+  if (internal) body = `<style>${pricingGroupStyles}</style>` + body;
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)} | SIRAYA</title><style>*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.6 system-ui,sans-serif}main{max-width:1440px;margin:auto;padding:32px clamp(18px,4vw,64px)}header{background:var(--teal);color:var(--on-accent);padding:18px 4vw;font-weight:750;letter-spacing:.12em}h1{font-size:clamp(28px,4vw,44px);line-height:1.25;letter-spacing:-.03em}h2{font-size:22px;margin:0 0 8px}p{color:var(--muted)}section{background:var(--panel);border:1px solid var(--line);border-radius: var(--radius-lg);padding:24px;margin:24px 0}nav,.tools{display:flex;gap:16px;align-items:center;flex-wrap:wrap}nav{margin-bottom:28px}.tag{color:var(--teal);font-weight:700;letter-spacing:.1em}.grid{display:grid;grid-template-columns:2fr 1fr;gap:20px}.wide{grid-column:1/-1}label{display:block;font-weight:600}input,textarea,button{background:var(--surface);font:inherit;padding:10px 12px;border:1px solid var(--field-line);border-radius: var(--radius-md);color:inherit}label input,textarea{display:block;width:100%;margin-top:6px}textarea{height:90px}input[type=checkbox]{width:20px;height:20px;accent-color:var(--teal)}button{cursor:pointer;background:var(--panel)}.primary{background:var(--teal);color:var(--on-accent);border-color:var(--teal)}button:disabled{opacity:.6}a{color:var(--blue)}small{display:block;color:var(--muted)}.scroll{overflow:auto;margin:20px 0}.models{max-height:480px}table{border-collapse:collapse;width:100%;white-space:nowrap}td,th{text-align:left;border-bottom:1px solid var(--line);padding:12px}th{position:sticky;top:0;background:var(--raised)}td input.factor{width:115px}#link{width:100%}[hidden]{display:none!important}@media(max-width:650px){.grid{grid-template-columns:1fr}section{padding:16px}}@media print{button,nav{display:none}section{border:0;padding:0}.scroll{overflow:visible}table{white-space:normal;font-size:10px}main{padding:0}}${siteStyles}${internal ? salesEditorStyles : ''}</style></head><body class="${internal ? 'site-app' : 'customer-quote'}">${internal ? siteSidebar("/sales") : '<header>SIRAYA Model Router</header>'}<main id="site-main">${body}</main></body></html>`,{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff','content-security-policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"}});
 }
