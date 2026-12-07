@@ -5,7 +5,7 @@ import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
 import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
-interface Template { id:number; name:string; version:number; description:string; items_json:string; retired:number }
+interface Template { id:number; name:string; display_name:string; version:number; description:string; items_json:string; retired:number }
 const latestTemplate = 't.version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name)';
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
@@ -69,11 +69,15 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   }
   if (url.pathname === '/sales/templates' && request.method === 'GET') {
     if (!product) return json({error:'PM account required'},403);
-    const {results} = await db.prepare(`SELECT * FROM sales_templates t WHERE ${latestTemplate} ORDER BY name`).all<Template>();
+    const {results} = await db.prepare(`SELECT * FROM sales_templates t WHERE ${latestTemplate} ORDER BY display_name`).all<Template>();
     const edit = url.searchParams.get('edit');
     const template = results.find(t=>String(t.id)===edit);
     if (edit !== null && !template) return json({error:'Open the latest template version to edit it.'},404);
-    return page('Pricing management', templateManagement(results, await loadRows(), template));
+    const historyId = url.searchParams.get('history');
+    const history = historyId === null ? [] : (await db.prepare(`SELECT * FROM sales_templates
+      WHERE name=(SELECT name FROM sales_templates WHERE id=?) ORDER BY version DESC`).bind(historyId).all<Template>()).results;
+    if (historyId !== null && !history.length) return json({error:'Template history not found.'},404);
+    return page('Pricing management', templateManagement(results, await loadRows(), template, history));
   }
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
@@ -102,10 +106,21 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
           if(!name || name.length>100) throw Error('Enter a template name (up to 100 characters)');
           const description = body.description?.trim() ?? '';
           if (description.length > 500) throw Error('Use a template description of up to 500 characters.');
-          const result = await db.prepare(`INSERT INTO sales_templates(name,version,items_json,author,description)
-            SELECT ?,COALESCE((SELECT version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1),0)+1,?,?,?
-            WHERE ?=1 OR COALESCE((SELECT id FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1),0)=?`)
-            .bind(name,name,JSON.stringify(items),identity.username,description,Number(body.expectedId===undefined),name,body.expectedId??0).run();
+          if (body.expectedId != null && (!Number.isSafeInteger(body.expectedId) || body.expectedId < 1)) {
+            throw Error('Select a valid template version.');
+          }
+          const result = await db.prepare(`WITH current_versions AS (
+              SELECT t.id,t.name,t.display_name,t.version FROM sales_templates t WHERE ${latestTemplate}
+            ), target AS (
+              SELECT * FROM current_versions WHERE id=? OR (?=1 AND display_name=?)
+            )
+            INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
+            SELECT COALESCE(target.name,?),COALESCE(target.version,0)+1,?,?,?,?
+            FROM (SELECT 1) LEFT JOIN target ON 1=1
+            WHERE (? IS NULL OR target.id IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM current_versions WHERE display_name=? AND id<>COALESCE(target.id,0))`)
+            .bind(body.expectedId??null,Number(body.expectedId===undefined),name,crypto.randomUUID(),name,
+              JSON.stringify(items),identity.username,description,body.expectedId??null,name).run();
           if (!result.meta.changes) return json({error:'The template name already exists or its version changed. Reload the template list.'},409);
         }else{
           const kind = url.pathname === '/sales/floors' ? 'floor' : url.pathname === '/sales/defaults' ? 'default' : 'public';
@@ -178,14 +193,15 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const statusFilter = url.searchParams.get('status') ?? '';
     const pageNumber = Math.min(1_000_000, Math.max(1, parseInt(url.searchParams.get('page') ?? '', 10) || 1));
     const pageSize = 50;
-    const saved = await db.prepare(`SELECT q.*, t.name AS template_name, t.version AS template_version, c.quote_id AS contract_id
+    const saved = await db.prepare(`SELECT q.*, t.display_name AS template_name, t.version AS template_version, c.quote_id AS contract_id
       FROM sales_quotes q LEFT JOIN sales_templates t ON t.id=q.template_id LEFT JOIN sales_contracts c ON c.quote_id=q.id
       WHERE (? OR q.owner=?) AND (instr(lower(q.customer),lower(?))>0 OR instr(lower(q.owner),lower(?))>0 OR instr(q.series_id,?)>0)
       AND (?='' OR (q.status=? AND q.revoked=0) OR (?='revoked' AND q.revoked=1))
       ORDER BY q.created_at DESC,q.id DESC LIMIT ? OFFSET ?`)
       .bind(Number(canViewAll),identity.username,search,search,search,statusFilter,statusFilter,statusFilter,pageSize+1,(pageNumber-1)*pageSize)
       .all<Quote & {template_name:string|null;template_version:number|null;contract_id:string|null}>();
-    const templates=(await db.prepare(`SELECT * FROM sales_templates t WHERE retired=0 AND ${latestTemplate} ORDER BY name`).all<Template>()).results;
+    const templates=(await db.prepare(`SELECT id,display_name AS name,version,items_json,description FROM sales_templates t WHERE retired=0 AND ${latestTemplate} ORDER BY display_name`)
+      .all<{id:number;name:string;version:number;items_json:string;description:string}>()).results;
     const policies = product ? await pricePolicyList(db) : [];
     const policyPanel = product ? `<section id="price-policy-approvals"><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
       `<tr><td>#${policy.id} · ${esc(policy.created_by)}<details><summary>Proposed factors</summary><pre>${esc(JSON.stringify(JSON.parse(policy.items_json), null, 2))}</pre></details></td>
@@ -261,14 +277,16 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   }
   return json({error:'not_found'},404);
 }
-function templateManagement(templates: Template[], rows: Rows, template?: Template) {
+function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[]) {
   const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
   const available = new Set(rows.map(row=>String(row.cells[3])));
   const unavailable = [...items.keys()].filter(id=>!available.has(id));
-  const list = templates.map(t=>`<tr><td>${esc(t.name)} · v${t.version}</td><td>${esc(t.description)}</td>
-    <td><details><summary>View model factors</summary><ul>${(JSON.parse(t.items_json) as {id:string;factor:number}[]).map(item=>`<li>${esc(item.id)} · ${esc(item.factor)}</li>`).join('')}</ul></details></td>
+  const factors = (t:Template) => `<details><summary>View model factors</summary><ul>${(JSON.parse(t.items_json) as {id:string;factor:number}[]).map(item=>`<li>${esc(item.id)} · ${esc(item.factor)}</li>`).join('')}</ul></details>`;
+  const list = templates.map(t=>`<tr><td>${esc(t.display_name)} · v${t.version}</td><td>${esc(t.description)}</td>
+    <td>${factors(t)}</td>
     <td>${t.retired ? 'Retired' : 'Published'}</td><td><a href="?edit=${t.id}#template-editor">Edit</a>
-    ${t.retired ? '' : `<button type="button" data-retire="${t.id}" data-name="${esc(t.name)}">Retire</button>`}</td></tr>`).join('');
+    <a href="?history=${t.id}#template-history">Version history</a>
+    ${t.retired ? '' : `<button type="button" data-retire="${t.id}" data-name="${esc(t.display_name)}">Retire</button>`}</td></tr>`).join('');
   const models = rows.map(({cells})=>{
     const id = String(cells[3]);
     return `<tr data-model="${esc(id)}"><td><input type="checkbox" aria-label="Include ${esc(id)}" ${items.has(id)?'checked':''}></td>
@@ -279,9 +297,12 @@ function templateManagement(templates: Template[], rows: Rows, template?: Templa
     <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
     <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
-    <section id="template-editor"><h2>${template ? `Edit ${esc(template.name)} · v${template.version}` : 'New template'}</h2>
+    ${history.length ? `<section id="template-history"><h2>Version history</h2><div class="scroll">
+      <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Model factors</th></tr></thead>
+      <tbody>${history.map(t=>`<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+    <section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
     <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
-    <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.name)}" ${template?'readonly':''}></label>
+    <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.display_name)}"></label>
     <label>Description<input name="description" maxlength="500" value="${esc(template?.description)}"></label></div>
     <p>Publishing makes this version available to Sales immediately. A factor of 0.8 means 80% of list price.</p>
     ${unavailable.length ? `<p>Unavailable models omitted from the next version: ${unavailable.map(esc).join(', ')}.</p>` : ''}

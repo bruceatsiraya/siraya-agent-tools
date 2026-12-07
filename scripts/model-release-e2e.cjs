@@ -146,22 +146,27 @@ async function main() {
     const template = {name:'Isolated Enterprise',description:'Enterprise accounts',items:[{id:model,factor:0.94}],expectedId:null};
     await call('POST', '/sales/templates', 403, { cookie: sales, data: template });
     await call('POST', '/sales/templates', 200, { cookie: reviewer, data: template });
-    const findTemplate = () => sqlite.prepare('SELECT id,version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1').get(template.name);
-    const firstTemplate = findTemplate();
+    const firstTemplate = sqlite.prepare('SELECT id,name,version FROM sales_templates WHERE display_name=?').get(template.name);
     assert.match((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v1/);
     const editor = await call('GET', '/sales/templates?edit=' + firstTemplate.id, 200, { cookie: reviewer });
     assert.match(editor.body, /value="0.94"/);
-    const editTemplate = {...template,expectedId:firstTemplate.id,items:[{id:model,factor:0.93}]};
+    const adjusted = await call('POST', '/sales/quotes', 201, { cookie: sales,
+      data:{customer:'Template adjustment fixture',days:1,note:'',templateId:firstTemplate.id,items:[{id:model,factor:0.92}]} });
+    const editTemplate = {...template,name:'Isolated Enterprise Plus',expectedId:firstTemplate.id,items:[{id:model,factor:0.93}]};
     await call('POST', '/sales/templates', 200, { cookie: reviewer, data: editTemplate });
     await call('POST', '/sales/templates', 409, { cookie: reviewer, data: editTemplate });
-    const latestTemplate = findTemplate();
+    const latestTemplate = sqlite.prepare('SELECT id,version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1').get(firstTemplate.name);
     assert.equal(latestTemplate.version, 2);
-    assert.match((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v2/);
-    const adjusted = await call('POST', '/sales/quotes', 201, { cookie: sales,
-      data:{customer:'Template adjustment fixture',days:1,note:'',templateId:latestTemplate.id,items:[{id:model,factor:0.92}]} });
+    const history = await call('GET', '/sales/templates?history=' + latestTemplate.id, 200, { cookie: reviewer });
+    assert.match(history.body, /<td>v2<\/td><td>Isolated Enterprise Plus<\/td>/);
+    assert.match(history.body, /<td>v1<\/td><td>Isolated Enterprise<\/td>/);
+    const salesPage = await call('GET', '/sales', 200, { cookie: sales });
+    assert.match(salesPage.body, /Isolated Enterprise Plus · v2<\/option>/);
+    assert.doesNotMatch(salesPage.body, /Isolated Enterprise · v1<\/option>/);
+    assert.match(salesPage.body, /<td>Isolated Enterprise · v1<\/td>/);
     assert.match((await call('GET', new URL(JSON.parse(adjusted.body).url).pathname, 200)).body, />0.92</);
     await call('POST', '/sales/retire', 200, { cookie: reviewer, data:{id:latestTemplate.id} });
-    assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v2<\/option>/);
+    assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise Plus · v2<\/option>/);
     assert.match((await call('GET', '/sales/templates', 200, { cookie: reviewer })).body, /Retired/);
     assert.match(publicCatalog.body, /data-factor="0.9" data-id="gpt-4o-isolated-release-fixture"/);
     console.log('PASS: Bruce published the verified model after independent approval of its public pricing.');

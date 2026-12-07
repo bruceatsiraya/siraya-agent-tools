@@ -20,6 +20,9 @@ test('migrated database enforces quote approval, immutable revisions and templat
   migrate('0011_super_admin.sql');
   migrate('0012_staff_lifecycle.sql');
   migrate('0017_quote_workflow.sql');
+  sqlite.prepare("INSERT INTO sales_templates(name,version,items_json,author) VALUES ('Legacy template',1,'[]','pm')").run();
+  migrate('0018_template_display_names.sql');
+  assert.equal(sqlite.prepare("SELECT display_name FROM sales_templates WHERE name='Legacy template'").get().display_name,'Legacy template');
   const db = {
     prepare(sql) {
       const stmt=sqlite.prepare(sql); let args=[];
