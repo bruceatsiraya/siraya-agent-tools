@@ -79,6 +79,29 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     if (historyId !== null && !history.length) return json({error:'Template history not found.'},404);
     return page('Pricing management', templateManagement(results, await loadRows(), template, history));
   }
+  const restoreTemplate = url.pathname.match(/^\/sales\/templates\/(\d+)\/restore$/);
+  if (request.method === 'POST' && restoreTemplate) {
+    if (!product) return json({error:'PM account required'},403);
+    const body = await request.json().catch(() => null) as {expectedId?:number}|null;
+    const sourceId = Number(restoreTemplate[1]);
+    if (!Number.isSafeInteger(sourceId) || sourceId < 1 || !body ||
+        typeof body.expectedId !== 'number' || !Number.isSafeInteger(body.expectedId) || body.expectedId < 1) {
+      return json({error:'Select a valid historical version and reload the template history.'},400);
+    }
+    const restored = await db.prepare(`INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
+      SELECT old.name,t.version+1,
+        CASE WHEN EXISTS (SELECT 1 FROM sales_templates other
+          WHERE other.name<>t.name AND other.display_name=old.display_name
+            AND other.version=(SELECT MAX(version) FROM sales_templates WHERE name=other.name))
+          THEN t.display_name ELSE old.display_name END,
+        old.items_json,?,old.description
+      FROM sales_templates old JOIN sales_templates t ON t.name=old.name
+      WHERE old.id=? AND t.id=? AND old.version<t.version AND ${latestTemplate}
+      RETURNING id,version,display_name`)
+      .bind(identity.username,sourceId,body.expectedId).first<{id:number;version:number;display_name:string}>();
+    if (!restored) return json({error:'The template changed or the source is not an older version. Reload the history.'},409);
+    return json(restored,201);
+  }
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
     if (!product || identity.method !== 'session') return json({error:'PM account required'},403);
@@ -278,6 +301,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   return json({error:'not_found'},404);
 }
 function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[]) {
+  const current = history[0];
   const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
   const available = new Set(rows.map(row=>String(row.cells[3])));
   const unavailable = [...items.keys()].filter(id=>!available.has(id));
@@ -297,9 +321,15 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
     <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
     <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
-    ${history.length ? `<section id="template-history"><h2>Version history</h2><div class="scroll">
-      <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Model factors</th></tr></thead>
-      <tbody>${history.map(t=>`<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+    ${history.length ? `<section id="template-history"><h2>Version history</h2><p id="template-history-feedback" role="status"></p><div class="scroll">
+      <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Model factors</th><th>Actions</th></tr></thead>
+      <tbody>${history.map(t=>{
+        const nameInUse = templates.some(other=>other.name!==t.name && other.display_name===t.display_name);
+        return `<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td><td>
+          ${t.id===current.id ? 'Latest version' : `<button type="button" data-restore="${t.id}" data-latest="${current.id}"
+            data-label="${esc(t.display_name)} · v${t.version}">Restore as new version</button>
+            ${nameInUse ? `<small>Name in use by another template. Keeps ${esc(current.display_name)}.</small>` : ''}`}</td></tr>`;
+      }).join('')}</tbody></table></div></section>` : ''}
     <section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
     <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
     <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.display_name)}"></label>
@@ -327,7 +357,7 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
         const response = await fetch(path, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
         const result = await response.json();
         if (!response.ok) throw Error(result.error);
-        location.assign('/sales/templates');
+        location.assign(result.version ? '/sales/templates?history='+result.id+'#template-history' : '/sales/templates');
       } catch (error) {
         feedback.textContent = error.message || 'Could not save the template.';
         button.disabled = false;
@@ -355,6 +385,13 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
       button.onclick = () => {
         if (confirm('Retire ' + button.dataset.name + '? Sales will no longer see it in the template menu.')) {
           save(button,'/sales/retire',{id:Number(button.dataset.retire)},listFeedback);
+        }
+      };
+    }
+    for (const button of document.querySelectorAll('[data-restore]')) {
+      button.onclick = () => {
+        if (confirm('Publish '+button.dataset.label+' as the next version of this template?')) {
+          save(button,'/sales/templates/'+button.dataset.restore+'/restore',{expectedId:Number(button.dataset.latest)},document.querySelector('#template-history-feedback'));
         }
       };
     }

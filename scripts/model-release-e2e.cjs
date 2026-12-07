@@ -168,6 +168,26 @@ async function main() {
     await call('POST', '/sales/retire', 200, { cookie: reviewer, data:{id:latestTemplate.id} });
     assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise Plus · v2<\/option>/);
     assert.match((await call('GET', '/sales/templates', 200, { cookie: reviewer })).body, /Retired/);
+    assert.match(history.body, /Restore as new version/);
+    const restorePath = '/sales/templates/' + firstTemplate.id + '/restore';
+    const restoreRequest = {expectedId:latestTemplate.id};
+    await call('POST', restorePath, 403, {cookie:sales,data:restoreRequest});
+    const restored = JSON.parse((await call('POST', restorePath, 201, {cookie:reviewer,data:restoreRequest})).body);
+    assert.equal(restored.version, 3);
+    assert.equal(restored.display_name, template.name);
+    const restoredRow = sqlite.prepare('SELECT name,description,items_json,retired FROM sales_templates WHERE id=?').get(restored.id);
+    assert.equal(restoredRow.name, firstTemplate.name);
+    assert.equal(restoredRow.description, template.description);
+    assert.deepEqual(JSON.parse(restoredRow.items_json), template.items);
+    assert.equal(restoredRow.retired, 0);
+    await call('POST', restorePath, 409, {cookie:reviewer,data:restoreRequest});
+    const restoredSales = await call('GET', '/sales', 200, {cookie:sales});
+    await call('POST', '/sales/templates', 200, {cookie:reviewer,data:{...template,name:editTemplate.name}});
+    const conflictingRestore = await call('POST', '/sales/templates/' + latestTemplate.id + '/restore', 201,
+      {cookie:reviewer,data:{expectedId:restored.id}});
+    assert.equal(JSON.parse(conflictingRestore.body).display_name, template.name);
+    assert.match(restoredSales.body, /Isolated Enterprise · v3<\/option>/);
+    assert.match(restoredSales.body, /<td>Isolated Enterprise · v1<\/td>/);
     assert.match(publicCatalog.body, /data-factor="0.9" data-id="gpt-4o-isolated-release-fixture"/);
     console.log('PASS: Bruce published the verified model after independent approval of its public pricing.');
 
