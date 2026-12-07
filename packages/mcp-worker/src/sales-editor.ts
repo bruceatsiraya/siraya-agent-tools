@@ -24,7 +24,6 @@ export function salesEditor(rows: Awaited<ReturnType<typeof modelListRows>>, use
       <select id="template" aria-label="Pricing template"><option value="">Choose a pricing template</option><option value="catalog">Platform defaults (all models)</option><option value="vendor">Defaults for selected model families</option>${templates.map(t=>`<option value="${t.id}">${html(t.name)} · v${t.version}</option>`).join('')}</select>
       <button id="use-template" type="button">Preview template</button>
       <span id="template-description"></span>
-      ${product?`<button id="save-template" type="button">Save selected prices as template</button><button id="retire-template" type="button">Retire template</button>`:''}
     </div>
     ${product?`<div class="pricing-actions">
       <label>Effective at (local time)<input type="datetime-local" id="policy-effective-at"></label>
@@ -188,9 +187,15 @@ $('#multi-apply').onclick=()=>{
 $('#use-template').onclick=()=>{
   const value=$('#template').value,group=vendors(),t=templates.find(t=>String(t.id)===value);
   const entries=t?JSON.parse(t.items_json):models.filter(m=>value==='catalog'||(value==='vendor'&&group.has(m.vendor))).map(m=>({id:m.id,factor:m.base}));
-  const changes=entries.filter(c=>byId.has(c.id)&&(item(c.id).override===null&&!Object.hasOwn(state.vendors,byId.get(c.id).vendor)&&state.categories?.[JSON.stringify([byId.get(c.id).vendor,byId.get(c.id).category])]==null));
+  const changes=entries.filter(c=>byId.has(c.id)&&(t||(item(c.id).override===null&&!Object.hasOwn(state.vendors,byId.get(c.id).vendor)&&state.categories?.[JSON.stringify([byId.get(c.id).vendor,byId.get(c.id).category])]==null)));
   if(!preview(changes,'Apply template'))return;
-  checkpoint();state.templateId=t?.id??null;applyChanges(changes);
+  checkpoint();state.templateId=t?.id??null;
+  if(t){
+    for(const entry of changes)state.models[entry.id]={selected:true,override:entry.factor};
+    render();persist();
+    const skipped=entries.length-changes.length;
+    if(skipped)notify(skipped+' unavailable template models were skipped.');
+  }else applyChanges(changes);
 };
 async function post(path,body){
   const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -198,16 +203,10 @@ async function post(path,body){
 }
 function action(button,fn){if(button)button.onclick=async()=>{button.disabled=true;try{await fn()}catch(e){notify(e.message)}finally{button.disabled=false}}}
 $('#template').onchange=()=>{$('#template-description').textContent=templates.find(t=>String(t.id)===$('#template').value)?.description??''};
-action($('#save-template'),async()=>{
-  const name=prompt('Template name (reusing a name creates a new version)');if(!name)return;
-  const description=prompt('Template audience or description (optional)');if(description===null)return;
-  await post('/sales/templates',{name,description,items:picked()});location.reload();
+action($('#set-public-price'),async()=>{const items=picked();if(!preview(items,'Propose public pricing factors'))return;
+  const effective=$('#policy-effective-at').value;
+  await post('/sales/public-prices',{items,effectiveAt:effective?new Date(effective).toISOString():undefined});location.reload();
 });
-  action($('#set-public-price'),async()=>{const items=picked();if(!preview(items,'Propose public pricing factors'))return;
-    const effective=$('#policy-effective-at').value;
-    await post('/sales/public-prices',{items,effectiveAt:effective?new Date(effective).toISOString():undefined});location.reload();
-  });
-action($('#retire-template'),async()=>{const id=Number($('#template').value);if(!id)return notify('Choose a pricing template');if(confirm('Retire template?')){await post('/sales/retire',{id});location.reload()}});
 document.querySelectorAll('[data-approve]').forEach(b=>action(b,async()=>{await post('/sales/quotes/'+b.dataset.approve+'/approve',{});location.reload()}));
 document.querySelectorAll('[data-contract]').forEach(b=>action(b,async()=>{
   const summary=b.dataset.summary+(Number(b.dataset.modelCount)>5?'\\n… '+b.dataset.modelCount+' models total':'');

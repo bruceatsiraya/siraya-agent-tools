@@ -5,6 +5,8 @@ import { authenticateAdmin, type AuthEnv } from './auth.js';
 import { correctQuoteIdentity, headers, type Cell, type modelListRows } from './model-list.js';
 import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js';
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
+interface Template { id:number; name:string; version:number; description:string; items_json:string; retired:number }
+const latestTemplate = 't.version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name)';
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -65,6 +67,14 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const [rows, prices] = await Promise.all([loadRows(true), settings]);
     return page('Pricing management', priceManagement(rows, prices, url.pathname === '/sales/defaults'));
   }
+  if (url.pathname === '/sales/templates' && request.method === 'GET') {
+    if (!product) return json({error:'PM account required'},403);
+    const {results} = await db.prepare(`SELECT * FROM sales_templates t WHERE ${latestTemplate} ORDER BY name`).all<Template>();
+    const edit = url.searchParams.get('edit');
+    const template = results.find(t=>String(t.id)===edit);
+    if (edit !== null && !template) return json({error:'Open the latest template version to edit it.'},404);
+    return page('Pricing management', templateManagement(results, await loadRows(), template));
+  }
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
   if (request.method === 'POST' && policyReview) {
     if (!product || identity.method !== 'session') return json({error:'PM account required'},403);
@@ -78,8 +88,12 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   if(request.method==='POST' && ['/sales/templates','/sales/floors','/sales/defaults','/sales/public-prices','/sales/retire'].includes(url.pathname)){
     if(!product) return json({error:'PM approval access required'},403);
     try{
-      const body=await request.json() as {name:string;description?:string;items:unknown;id:number;effectiveAt?: string};
-      if(url.pathname==='/sales/retire') await db.prepare('UPDATE sales_templates SET retired=1 WHERE id=?').bind(body.id).run();
+      const body=await request.json() as {name:string;description?:string;items:unknown;id:number;expectedId?:number|null;effectiveAt?: string};
+      if(url.pathname==='/sales/retire') {
+        const result = await db.prepare(`UPDATE sales_templates AS t SET retired=1 WHERE id=? AND retired=0 AND ${latestTemplate}`)
+          .bind(body.id).run();
+        if (!result.meta.changes) return json({error:'The template changed. Reload and try again.'},409);
+      }
       else {
         const rows=await loadRows(url.pathname !== '/sales/templates');
         const items=validateQuote({customer:'Configure',days:1,note:'',items:body.items},rows).cells.map(c=>({id:String(c[3]),factor:Number(c[4])}));
@@ -88,7 +102,11 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
           if(!name || name.length>100) throw Error('Enter a template name (up to 100 characters)');
           const description = body.description?.trim() ?? '';
           if (description.length > 500) throw Error('Use a template description of up to 500 characters.');
-          await db.prepare('INSERT INTO sales_templates(name,version,items_json,author,description) SELECT ?,COALESCE(MAX(version),0)+1,?,?,? FROM sales_templates WHERE name=?').bind(name,JSON.stringify(items),identity.username,description,name).run();
+          const result = await db.prepare(`INSERT INTO sales_templates(name,version,items_json,author,description)
+            SELECT ?,COALESCE((SELECT version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1),0)+1,?,?,?
+            WHERE ?=1 OR COALESCE((SELECT id FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1),0)=?`)
+            .bind(name,name,JSON.stringify(items),identity.username,description,Number(body.expectedId===undefined),name,body.expectedId??0).run();
+          if (!result.meta.changes) return json({error:'The template name already exists or its version changed. Reload the template list.'},409);
         }else{
           const kind = url.pathname === '/sales/floors' ? 'floor' : url.pathname === '/sales/defaults' ? 'default' : 'public';
           const effective = body.effectiveAt ? new Date(body.effectiveAt) : new Date();
@@ -167,7 +185,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
       ORDER BY q.created_at DESC,q.id DESC LIMIT ? OFFSET ?`)
       .bind(Number(canViewAll),identity.username,search,search,search,statusFilter,statusFilter,statusFilter,pageSize+1,(pageNumber-1)*pageSize)
       .all<Quote & {template_name:string|null;template_version:number|null;contract_id:string|null}>();
-    const templates=(await db.prepare("SELECT * FROM sales_templates t WHERE retired=0 AND version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name) ORDER BY name").all<{id:number;name:string;version:number;items_json:string;description:string}>()).results;
+    const templates=(await db.prepare(`SELECT * FROM sales_templates t WHERE retired=0 AND ${latestTemplate} ORDER BY name`).all<Template>()).results;
     const policies = product ? await pricePolicyList(db) : [];
     const policyPanel = product ? `<section id="price-policy-approvals"><h2>Price policy approvals</h2><div class="scroll"><table><thead><tr><th>Proposal</th><th>Effective UTC</th><th>Status</th><th>Review</th></tr></thead><tbody>${policies.map(policy =>
       `<tr><td>#${policy.id} · ${esc(policy.created_by)}<details><summary>Proposed factors</summary><pre>${esc(JSON.stringify(JSON.parse(policy.items_json), null, 2))}</pre></details></td>
@@ -194,7 +212,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     }).join('');
     const switchMode = superAdmin ? `<p><a href="${pricingMode ? '/sales' : '/sales?mode=pricing'}">${pricingMode ? 'Open quote workbench' : 'Open catalog pricing workbench'}</a></p>` : '';
     const historyLink = (offset:number) => '?' + esc(new URLSearchParams({q:search,status:statusFilter,page:String(pageNumber+offset),mode:url.searchParams.get('mode') ?? ''}).toString());
-    const managementLinks = product ? '<nav aria-label="Pricing settings"><a href="/sales/defaults">Manage default quote prices</a><a href="/sales/floors">Manage Sales Floor</a></nav>' : '';
+    const managementLinks = product ? '<nav aria-label="Pricing settings"><a href="/sales/defaults">Manage default quote prices</a><a href="/sales/floors">Manage Sales Floor</a><a href="/sales/templates">Manage custom quote templates</a></nav>' : '';
     return page('Pricing management', `${switchMode}${managementLinks}${salesEditor(rows, identity.username, await floors(), templates, product, canQuote && !pricingMode)}${policyPanel}
       <section><h2>Quote history</h2><form class="tools" method="get">
       <input type="hidden" name="mode" value="${esc(url.searchParams.get('mode'))}"><input aria-label="Search quotes" name="q" value="${esc(search)}" placeholder="Customer, owner, or quote series">
@@ -243,6 +261,85 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   }
   return json({error:'not_found'},404);
 }
+function templateManagement(templates: Template[], rows: Rows, template?: Template) {
+  const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
+  const available = new Set(rows.map(row=>String(row.cells[3])));
+  const unavailable = [...items.keys()].filter(id=>!available.has(id));
+  const list = templates.map(t=>`<tr><td>${esc(t.name)} · v${t.version}</td><td>${esc(t.description)}</td>
+    <td><details><summary>View model factors</summary><ul>${(JSON.parse(t.items_json) as {id:string;factor:number}[]).map(item=>`<li>${esc(item.id)} · ${esc(item.factor)}</li>`).join('')}</ul></details></td>
+    <td>${t.retired ? 'Retired' : 'Published'}</td><td><a href="?edit=${t.id}#template-editor">Edit</a>
+    ${t.retired ? '' : `<button type="button" data-retire="${t.id}" data-name="${esc(t.name)}">Retire</button>`}</td></tr>`).join('');
+  const models = rows.map(({cells})=>{
+    const id = String(cells[3]);
+    return `<tr data-model="${esc(id)}"><td><input type="checkbox" aria-label="Include ${esc(id)}" ${items.has(id)?'checked':''}></td>
+      <td>${esc(cells[1])}</td><td>${esc(cells[2])}<small>${esc(id)}</small></td>
+      <td><input class="factor" type="number" min="0" max="1" step="any" aria-label="Factor for ${esc(id)}" value="${esc(items.get(id) ?? cells[4] ?? 1)}"></td></tr>`;
+  }).join('');
+  return `<nav aria-label="Pricing management"><a href="/sales?mode=pricing">Pricing management</a><a href="/sales/templates#template-editor">New template</a></nav>
+    <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
+    <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
+    <section id="template-editor"><h2>${template ? `Edit ${esc(template.name)} · v${template.version}` : 'New template'}</h2>
+    <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
+    <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.name)}" ${template?'readonly':''}></label>
+    <label>Description<input name="description" maxlength="500" value="${esc(template?.description)}"></label></div>
+    <p>Publishing makes this version available to Sales immediately. A factor of 0.8 means 80% of list price.</p>
+    ${unavailable.length ? `<p>Unavailable models omitted from the next version: ${unavailable.map(esc).join(', ')}.</p>` : ''}
+    <div class="tools"><input type="search" id="template-search" aria-label="Search models" placeholder="Search model, ID, or vendor">
+    <button class="primary" type="submit">${template?'Publish new version':'Publish template'}</button></div>
+    <p id="template-editor-feedback" role="status"></p>
+    <div class="scroll models"><table><thead><tr><th>Include</th><th>Vendor</th><th>Model</th><th>Discount factor</th></tr></thead><tbody>${models}</tbody></table></div>
+    </form></section>
+    <script>
+    const form = document.querySelector('#template-form');
+    const rows = Array.from(form.querySelectorAll('[data-model]'));
+    const listFeedback = document.querySelector('#template-feedback');
+    const editorFeedback = document.querySelector('#template-editor-feedback');
+    document.querySelector('#template-search').oninput = event => {
+      const search = event.target.value.trim().toLowerCase();
+      for (const row of rows) row.hidden = !row.textContent.toLowerCase().includes(search);
+    };
+    async function save(button, path, body, feedback) {
+      button.disabled = true;
+      feedback.textContent = 'Saving…';
+      try {
+        const response = await fetch(path, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error);
+        location.assign('/sales/templates');
+      } catch (error) {
+        feedback.textContent = error.message || 'Could not save the template.';
+        button.disabled = false;
+      }
+    }
+    form.onsubmit = event => {
+      event.preventDefault();
+      const name = form.elements.templateName.value.trim();
+      const selected = rows.filter(row=>row.querySelector('input[type=checkbox]').checked);
+      if (!name || !selected.length || selected.length > 500) {
+        editorFeedback.textContent = 'Enter a template name and select 1 to 500 models.';
+        return;
+      }
+      const items = selected.map(row=>({id:row.dataset.model,factor:row.querySelector('.factor').valueAsNumber}));
+      const invalid = items.find(item=>!Number.isFinite(item.factor) || item.factor<0 || item.factor>1);
+      if (invalid) {
+        editorFeedback.textContent = 'Enter a factor between 0 and 1 for ' + invalid.id + '.';
+        return;
+      }
+      save(form.querySelector('button'),'/sales/templates',{
+        name,description:form.elements.description.value,items,expectedId:Number(form.dataset.version)||null
+      },editorFeedback);
+    };
+    for (const button of document.querySelectorAll('[data-retire]')) {
+      button.onclick = () => {
+        if (confirm('Retire ' + button.dataset.name + '? Sales will no longer see it in the template menu.')) {
+          save(button,'/sales/retire',{id:Number(button.dataset.retire)},listFeedback);
+        }
+      };
+    }
+    </script>`;
+}
+
 function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSettings>>, defaults: boolean) {
   const title = defaults ? 'Default quote prices' : 'Sales Floor';
   const records = rows.map(({cells}) => {

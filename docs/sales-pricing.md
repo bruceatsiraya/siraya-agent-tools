@@ -24,7 +24,7 @@ UPDATE admin_users SET can_manage_accounts = 1 WHERE username = ?;
 
 PM 可從 `/sales` 進入 **Manage default quote prices** 或 **Manage Sales Floor**，直接查看每個模型目前的生效係數和來源，輸入新值後送交另一位 PM 核准。未設定銷售預設係數時沿用目錄係數，未設定 Sales Floor 時沿用銷售預設係數。
 
-PM 可將所選模型價格另存為具名模板，填寫適用對象或說明。使用相同模板名稱會發行下一版本。停用最新版本會將該模板移出選單。
+PM 可在 **Manage custom quote templates** 查看、建立、修改及停用模板。模板名稱用於識別同一系列。修改模型、係數或說明會發佈新版本，Sales 立即可選用。停用後模板會移出 Sales 選單，已引用的歷史版本仍可回查。
 
 銷售可在同一區選取多個 vendor，依當前有效價增減或統一指定價格。勾選「覆蓋模型自訂」才會替換已有的模型個別價。套用模板後可繼續微調並發價。
 

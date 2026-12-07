@@ -139,6 +139,30 @@ async function main() {
       factorShown((await call('GET', '/sales/' + path, 200, { cookie: bruce })).body, factor);
     }
     const publicCatalog = await call('GET', '/model-list', 200);
+    await call('GET', '/sales/templates', 403, { cookie: sales });
+    const management = await call('GET', '/sales/templates', 200, { cookie: reviewer });
+    assert.match(management.body, /New template/);
+    for (const script of management.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) assert.doesNotThrow(() => new Function(script[1]));
+    const template = {name:'Isolated Enterprise',description:'Enterprise accounts',items:[{id:model,factor:0.94}],expectedId:null};
+    await call('POST', '/sales/templates', 403, { cookie: sales, data: template });
+    await call('POST', '/sales/templates', 200, { cookie: reviewer, data: template });
+    const findTemplate = () => sqlite.prepare('SELECT id,version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1').get(template.name);
+    const firstTemplate = findTemplate();
+    assert.match((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v1/);
+    const editor = await call('GET', '/sales/templates?edit=' + firstTemplate.id, 200, { cookie: reviewer });
+    assert.match(editor.body, /value="0.94"/);
+    const editTemplate = {...template,expectedId:firstTemplate.id,items:[{id:model,factor:0.93}]};
+    await call('POST', '/sales/templates', 200, { cookie: reviewer, data: editTemplate });
+    await call('POST', '/sales/templates', 409, { cookie: reviewer, data: editTemplate });
+    const latestTemplate = findTemplate();
+    assert.equal(latestTemplate.version, 2);
+    assert.match((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v2/);
+    const adjusted = await call('POST', '/sales/quotes', 201, { cookie: sales,
+      data:{customer:'Template adjustment fixture',days:1,note:'',templateId:latestTemplate.id,items:[{id:model,factor:0.92}]} });
+    assert.match((await call('GET', new URL(JSON.parse(adjusted.body).url).pathname, 200)).body, />0.92</);
+    await call('POST', '/sales/retire', 200, { cookie: reviewer, data:{id:latestTemplate.id} });
+    assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise · v2<\/option>/);
+    assert.match((await call('GET', '/sales/templates', 200, { cookie: reviewer })).body, /Retired/);
     assert.match(publicCatalog.body, /data-factor="0.9" data-id="gpt-4o-isolated-release-fixture"/);
     console.log('PASS: Bruce published the verified model after independent approval of its public pricing.');
 
