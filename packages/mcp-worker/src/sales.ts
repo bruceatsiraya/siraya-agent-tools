@@ -7,6 +7,7 @@ import { pricePolicyList, priceSettings, reviewPricePolicy } from './release.js'
 type Rows = Awaited<ReturnType<typeof modelListRows>>;
 interface Template { id:number; name:string; display_name:string; version:number; description:string; items_json:string; retired:number }
 const latestTemplate = 't.version=(SELECT MAX(version) FROM sales_templates WHERE name=t.name)';
+type TemplateItem = {id:string;factor:number};
 interface Quote { version:number; status:string; created_by:string; owner:string; series_id:string; validity_days:number; issued_at:string|null; template_id:number|null; id: string; customer: string; created_at: string; expires_at: string; revoked: number; note: string; rows_json: string; discount_reason: string | null; review_note: string | null; pricing_snapshot: string | null }
 const expiresAfter = (date: Date, days: number) => new Date(date.getTime() + days * 86400000).toISOString();
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -77,29 +78,38 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const history = historyId === null ? [] : (await db.prepare(`SELECT * FROM sales_templates
       WHERE name=(SELECT name FROM sales_templates WHERE id=?) ORDER BY version DESC`).bind(historyId).all<Template>()).results;
     if (historyId !== null && !history.length) return json({error:'Template history not found.'},404);
-    return page('Pricing management', templateManagement(results, await loadRows(), template, history));
+    const previewId = url.searchParams.get('preview');
+    const preview = history.slice(1).find(t=>String(t.id)===previewId);
+    if (previewId !== null && !preview) return json({error:'Select an older version from this template’s history.'},404);
+    return page('Pricing management', templateManagement(results, await loadRows(), template, history, preview));
   }
   const restoreTemplate = url.pathname.match(/^\/sales\/templates\/(\d+)\/restore$/);
   if (request.method === 'POST' && restoreTemplate) {
     if (!product) return json({error:'PM account required'},403);
-    const body = await request.json().catch(() => null) as {expectedId?:number}|null;
+    const body = await request.json().catch(() => null) as {expectedId?:number;expectedName?:string}|null;
     const sourceId = Number(restoreTemplate[1]);
     if (!Number.isSafeInteger(sourceId) || sourceId < 1 || !body ||
-        typeof body.expectedId !== 'number' || !Number.isSafeInteger(body.expectedId) || body.expectedId < 1) {
+        typeof body.expectedId !== 'number' || !Number.isSafeInteger(body.expectedId) || body.expectedId < 1 ||
+        (body.expectedName !== undefined && typeof body.expectedName !== 'string')) {
       return json({error:'Select a valid historical version and reload the template history.'},400);
     }
-    const restored = await db.prepare(`INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
-      SELECT old.name,t.version+1,
+    const restored = await db.prepare(`WITH candidate AS (
+      SELECT old.name,t.version+1 AS version,
         CASE WHEN EXISTS (SELECT 1 FROM sales_templates other
           WHERE other.name<>t.name AND other.display_name=old.display_name
             AND other.version=(SELECT MAX(version) FROM sales_templates WHERE name=other.name))
-          THEN t.display_name ELSE old.display_name END,
-        old.items_json,?,old.description
+          THEN t.display_name ELSE old.display_name END AS display_name,
+        old.items_json,old.description
       FROM sales_templates old JOIN sales_templates t ON t.name=old.name
       WHERE old.id=? AND t.id=? AND old.version<t.version AND ${latestTemplate}
+      )
+      INSERT INTO sales_templates(name,version,display_name,items_json,author,description)
+      SELECT name,version,display_name,items_json,?,description FROM candidate
+      WHERE (? IS NULL OR display_name=?)
       RETURNING id,version,display_name`)
-      .bind(identity.username,sourceId,body.expectedId).first<{id:number;version:number;display_name:string}>();
-    if (!restored) return json({error:'The template changed or the source is not an older version. Reload the history.'},409);
+      .bind(sourceId,body.expectedId,identity.username,body.expectedName??null,body.expectedName??null)
+      .first<{id:number;version:number;display_name:string}>();
+    if (!restored) return json({error:'The template changed or the source is not an older version. Open the preview again.'},409);
     return json(restored,201);
   }
   const policyReview = url.pathname.match(/^\/sales\/policies\/(\d+)\/(approve|return)$/);
@@ -300,7 +310,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
   }
   return json({error:'not_found'},404);
 }
-function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[]) {
+function templateManagement(templates: Template[], rows: Rows, template: Template|undefined, history: Template[], preview?: Template) {
   const current = history[0];
   const items = new Map<string,number>(template ? JSON.parse(template.items_json).map((item:{id:string;factor:number})=>[item.id,item.factor]) : []);
   const available = new Set(rows.map(row=>String(row.cells[3])));
@@ -321,15 +331,11 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
     <h1>Custom quote templates</h1><p id="template-feedback" role="status"></p>
     <section><div class="scroll"><table><thead><tr><th>Template</th><th>Description</th><th>Model factors</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>${list || '<tr><td colspan="5">No custom templates yet</td></tr>'}</tbody></table></div></section>
-    ${history.length ? `<section id="template-history"><h2>Version history</h2><p id="template-history-feedback" role="status"></p><div class="scroll">
+    ${history.length ? `<section id="template-history"><h2>Version history</h2><div class="scroll">
       <table><thead><tr><th>Version</th><th>Name at publication</th><th>Description</th><th>Model factors</th><th>Actions</th></tr></thead>
-      <tbody>${history.map(t=>{
-        const nameInUse = templates.some(other=>other.name!==t.name && other.display_name===t.display_name);
-        return `<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td><td>
-          ${t.id===current.id ? 'Latest version' : `<button type="button" data-restore="${t.id}" data-latest="${current.id}"
-            data-label="${esc(t.display_name)} · v${t.version}">Restore as new version</button>
-            ${nameInUse ? `<small>Name in use by another template. Keeps ${esc(current.display_name)}.</small>` : ''}`}</td></tr>`;
-      }).join('')}</tbody></table></div></section>` : ''}
+      <tbody>${history.map(t=>`<tr><td>v${t.version}</td><td>${esc(t.display_name)}</td><td>${esc(t.description)}</td><td>${factors(t)}</td><td>
+          ${t.id===current.id ? 'Latest version' : `<a href="?history=${current.id}&amp;preview=${t.id}#restore-preview">Preview restoration</a>`}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+    ${preview ? templateRestorePreview(current, preview, templates, rows) : ''}
     <section id="template-editor"><h2>${template ? `Edit ${esc(template.display_name)} · v${template.version}` : 'New template'}</h2>
     <form id="template-form" data-version="${template?.id ?? ''}" novalidate>
     <div class="grid"><label>Template name<input name="templateName" maxlength="100" required value="${esc(template?.display_name)}"></label>
@@ -388,14 +394,36 @@ function templateManagement(templates: Template[], rows: Rows, template: Templat
         }
       };
     }
-    for (const button of document.querySelectorAll('[data-restore]')) {
-      button.onclick = () => {
-        if (confirm('Publish '+button.dataset.label+' as the next version of this template?')) {
-          save(button,'/sales/templates/'+button.dataset.restore+'/restore',{expectedId:Number(button.dataset.latest)},document.querySelector('#template-history-feedback'));
-        }
-      };
-    }
+    const restore = document.querySelector('[data-restore]');
+    if (restore) restore.onclick = () => save(restore,'/sales/templates/'+restore.dataset.restore+'/restore',
+      {expectedId:Number(restore.dataset.latest),expectedName:restore.dataset.name},document.querySelector('#restore-feedback'));
     </script>`;
+}
+
+function templateRestorePreview(current: Template, old: Template, templates: Template[], rows: Rows) {
+  const currentItems = new Map((JSON.parse(current.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
+  const oldItems = new Map((JSON.parse(old.items_json) as TemplateItem[]).map(item=>[item.id,item.factor]));
+  const modelNames = new Map(rows.map(({cells})=>[String(cells[3]),String(cells[2])]));
+  const nameInUse = templates.some(other=>other.name!==current.name && other.display_name===old.display_name);
+  const publishedName = nameInUse ? current.display_name : old.display_name;
+  const differences = [...new Set([...currentItems.keys(),...oldItems.keys()])].sort().map(id=>{
+    const before = currentItems.get(id);
+    const after = oldItems.get(id);
+    const change = before===undefined ? 'Added' : after===undefined ? 'Removed' : before===after ? 'Unchanged' : 'Discount changed';
+    return `<tr><td>${esc(modelNames.get(id) ?? id)}${modelNames.has(id) ? `<small>${esc(id)}</small>` : ''}</td>
+      <td>${before ?? '—'}</td><td>${after ?? '—'}</td><td>${change}</td></tr>`;
+  }).join('');
+  return `<section id="restore-preview"><h2>Preview template restoration</h2>
+    <p><strong>Current v${current.version}</strong> · ${esc(current.display_name)}<br>
+    <strong>Selected v${old.version}</strong> · ${esc(old.display_name)}<br>
+    <strong>Will publish as v${current.version+1}</strong> · ${esc(publishedName)}</p>
+    ${nameInUse ? '<p>Another template uses the selected name. Publishing keeps the current name.</p>' : ''}
+    ${current.retired ? '<p>Publishing will make the template available to Sales again.</p>' : ''}
+    <div class="scroll"><table><thead><tr><th>Model</th><th>Current factor</th><th>Restored factor</th><th>Change on publish</th></tr></thead>
+    <tbody>${differences || '<tr><td colspan="4">No models in either version</td></tr>'}</tbody></table></div>
+    <div class="tools"><button type="button" class="primary" data-restore="${old.id}" data-latest="${current.id}"
+      data-name="${esc(publishedName)}">Publish restored version</button><a href="?history=${current.id}#template-history">Cancel</a></div>
+    <p id="restore-feedback" role="status"></p></section>`;
 }
 
 function priceManagement(rows: Rows, prices: Awaited<ReturnType<typeof priceSettings>>, defaults: boolean) {

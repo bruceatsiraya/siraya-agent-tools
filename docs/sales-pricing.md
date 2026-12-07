@@ -26,7 +26,7 @@ PM 可從 `/sales` 進入 **Manage default quote prices** 或 **Manage Sales Flo
 
 PM 可在 **Manage custom quote templates** 查看、建立、修改及停用模板。修改名稱、模型、係數或說明會在同一系列發佈新版本，Sales 立即可選用。**Version history** 顯示每版發佈時的名稱與模型係數。停用後模板會移出 Sales 選單，歷史報價仍顯示當時引用的模板名稱及版本。
 
-PM 可在 **Version history** 使用 **Restore as new version**，將任一舊版直接發佈為同系列下一版。若舊名稱已由其他模板使用，則保留目前名稱，恢復舊版的模型、係數及說明。已停用的模板恢復後會重新出現在 Sales 選單。
+PM 可在 **Version history** 使用 **Preview restoration** 比較目前和舊版名稱、增減的模型與折扣係數，再用 **Publish restored version** 發佈同系列下一版。若舊名稱已由其他模板使用，預覽會顯示沿用目前名稱。已停用的模板恢復後會重新出現在 Sales 選單。
 
 銷售可在同一區選取多個 vendor，依當前有效價增減或統一指定價格。勾選「覆蓋模型自訂」才會替換已有的模型個別價。套用模板後可繼續微調並發價。
 

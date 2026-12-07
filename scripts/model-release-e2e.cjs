@@ -152,7 +152,8 @@ async function main() {
     assert.match(editor.body, /value="0.94"/);
     const adjusted = await call('POST', '/sales/quotes', 201, { cookie: sales,
       data:{customer:'Template adjustment fixture',days:1,note:'',templateId:firstTemplate.id,items:[{id:model,factor:0.92}]} });
-    const editTemplate = {...template,name:'Isolated Enterprise Plus',expectedId:firstTemplate.id,items:[{id:model,factor:0.93}]};
+    const editTemplate = {...template,name:'Isolated Enterprise Plus',expectedId:firstTemplate.id,
+      items:[{id:model,factor:0.93},{id:baseline.id,factor:0.85}]};
     await call('POST', '/sales/templates', 200, { cookie: reviewer, data: editTemplate });
     await call('POST', '/sales/templates', 409, { cookie: reviewer, data: editTemplate });
     const latestTemplate = sqlite.prepare('SELECT id,version FROM sales_templates WHERE name=? ORDER BY version DESC LIMIT 1').get(firstTemplate.name);
@@ -168,9 +169,19 @@ async function main() {
     await call('POST', '/sales/retire', 200, { cookie: reviewer, data:{id:latestTemplate.id} });
     assert.doesNotMatch((await call('GET', '/sales', 200, { cookie: sales })).body, /Isolated Enterprise Plus · v2<\/option>/);
     assert.match((await call('GET', '/sales/templates', 200, { cookie: reviewer })).body, /Retired/);
-    assert.match(history.body, /Restore as new version/);
+    assert.match(history.body, /Preview restoration/);
+    assert.doesNotMatch(history.body, /Publish restored version/);
+    const previewPath = '/sales/templates?history=' + latestTemplate.id + '&preview=' + firstTemplate.id;
+    await call('GET', previewPath, 403, {cookie:sales});
+    const preview = await call('GET', previewPath, 200, {cookie:reviewer});
+    assert.match(preview.body, /Current v2<\/strong> · Isolated Enterprise Plus/);
+    assert.match(preview.body, /Selected v1<\/strong> · Isolated Enterprise/);
+    assert.match(preview.body, /<td>0\.93<\/td><td>0\.94<\/td><td>Discount changed<\/td>/);
+    assert.match(preview.body, /<td>0\.85<\/td><td>—<\/td><td>Removed<\/td>/);
+    assert.match(preview.body, /Publish restored version/);
+    assert.equal(sqlite.prepare('SELECT MAX(version) AS version FROM sales_templates WHERE name=?').get(firstTemplate.name).version,2);
     const restorePath = '/sales/templates/' + firstTemplate.id + '/restore';
-    const restoreRequest = {expectedId:latestTemplate.id};
+    const restoreRequest = {expectedId:latestTemplate.id,expectedName:template.name};
     await call('POST', restorePath, 403, {cookie:sales,data:restoreRequest});
     const restored = JSON.parse((await call('POST', restorePath, 201, {cookie:reviewer,data:restoreRequest})).body);
     assert.equal(restored.version, 3);
@@ -183,6 +194,11 @@ async function main() {
     await call('POST', restorePath, 409, {cookie:reviewer,data:restoreRequest});
     const restoredSales = await call('GET', '/sales', 200, {cookie:sales});
     await call('POST', '/sales/templates', 200, {cookie:reviewer,data:{...template,name:editTemplate.name}});
+    const reversePreview = await call('GET', '/sales/templates?history=' + restored.id + '&preview=' + latestTemplate.id, 200, {cookie:reviewer});
+    assert.match(reversePreview.body, /<td>—<\/td><td>0\.85<\/td><td>Added<\/td>/);
+    assert.match(reversePreview.body, /Will publish as v4<\/strong> · Isolated Enterprise<\/p>/);
+    await call('POST', '/sales/templates/' + latestTemplate.id + '/restore', 409,
+      {cookie:reviewer,data:{expectedId:restored.id,expectedName:editTemplate.name}});
     const conflictingRestore = await call('POST', '/sales/templates/' + latestTemplate.id + '/restore', 201,
       {cookie:reviewer,data:{expectedId:restored.id}});
     assert.equal(JSON.parse(conflictingRestore.body).display_name, template.name);
