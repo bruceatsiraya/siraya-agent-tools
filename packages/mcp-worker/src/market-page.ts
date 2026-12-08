@@ -308,9 +308,14 @@ async function updatesPage(env:MarketEnv,params:URLSearchParams,tab:UpdateTab) {
       ...eventCells(e),'<ul class="market-diff">'+e.fields.map(({label,oldValue,newValue})=>
         '<li><strong>'+esc(label)+'</strong> <del>'+esc(oldValue)+'</del> <span aria-hidden="true">→</span> <ins>'+esc(newValue)+'</ins></li>').join("")+'</ul>'
     ]));
-  const periodForm='<form action="/market"><input type="hidden" name="tab" value="'+tab+'"><label>12-hour period (SGT) <select name="period">'+
-    periods.map(period=>'<option value="'+period+'"'+(period===start?' selected':'')+'>'+esc(periodLabel(period))+'</option>').join("")+
-    '</select></label><button>View period</button></form>';
+  const periodIndex=periods.indexOf(start);
+  const periodButton=(period:string|undefined,label:string)=>
+    '<button type="submit" name="period"'+(period?' value="'+period+'"':' disabled')+'>'+label+'</button>';
+  const periodForm='<form action="/market" aria-label="12-hour period (SGT)">'+
+    '<input type="hidden" name="tab" value="'+tab+'">'+
+    periodButton(periods[periodIndex+1],"Previous period")+
+    '<span>12-hour period (SGT): '+esc(periodLabel(start))+'</span>'+
+    periodButton(periods[periodIndex-1],"Next period")+'</form>';
   return layout('<h2>'+(isAdditions?"Model additions":"Model changes")+'</h2>'+periodForm+
     '<p>'+ (isAdditions
       ? newModels.size+' new models · '+newListings+' new source listings'

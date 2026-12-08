@@ -71,6 +71,14 @@ test('12-hour additions aggregate scan hours and paginate independently of chang
   assert.match(first,/xai\/new-25/);
   assert.doesNotMatch(first,/xai\/new-0<\/a>|xai\/after-window|<del>/);
   assert.match(first,/tab=changes&amp;period=[^"]+"[^>]*>Model changes/);
+  assert.ok(first.includes('name="period" value="'+at(-12)+'">Previous period'));
+  assert.ok(first.includes('name="period" value="'+at(12)+'">Next period'));
+  assert.doesNotMatch(first,/View period|<select name="period">/);
+  const latest=await loadTab('tab=additions&period='+encodeURIComponent(at(12)));
+  assert.match(latest,/name="period" disabled>Next period/);
+  const oldest=await loadTab('tab=changes&period='+encodeURIComponent(at(-156)));
+  assert.match(oldest,/name="period" disabled>Previous period/);
+  assert.ok(oldest.includes('name="period" value="'+at(-144)+'">Next period'));
   const period=encodeURIComponent(at(0));
   const second=await loadTab('tab=additions&period='+period+'&page=2');
   assert.match(second,/Page 2 of 2/);
