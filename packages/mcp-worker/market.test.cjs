@@ -93,7 +93,7 @@ test('12-hour additions aggregate scan hours and paginate independently of chang
   assert.match(changes,/<strong>Lifecycle<\/strong> <del>—<\/del> .*<ins>Deprecated<\/ins>/);
   assert.doesNotMatch(changes,/xai\/new-|Pricing · completion|edited source note/);
 });
-test('atomic D1 baseline, retry, revisions and authenticated candidate view',async()=>{
+test('atomic D1 baseline, retry, revisions and public candidate view and protected source history',async()=>{
   const db=database(),t='2026-12-05T00:00:00Z',later='2026-12-05T01:00:00Z';
   await persistCatalog(db,'openrouter',t,[offer]);
   await persistCatalog(db,'openrouter',t,[offer]);
@@ -105,8 +105,17 @@ test('atomic D1 baseline, retry, revisions and authenticated candidate view',asy
   const env={SIRAYA_METADATA:db,ADMIN_TOKEN:'test-only'};
   const get=()=>new Request('https://example.org/market?source=aggregators',{headers:{authorization:'Bearer test-only'}});
   const live=()=>Promise.resolve({models:[{id:'grok-4'}]});
-  assert.equal((await marketPage(new Request('https://example.org/market'),env,live)).status,302);
-  const page=await(await marketPage(get(),env,live)).text();
+  const publicResponse=await marketPage(new Request(get().url),env,live);
+  assert.equal(publicResponse.status,200);
+  const page=await publicResponse.text();
+  assert.doesNotMatch(page,/Sources and scan history/);
+  for(const query of ['tab=sources','tab=classification','snapshot='+'a'.repeat(64)]){
+    const protectedResponse=await marketPage(new Request('https://example.org/market?'+query),env,live);
+    assert.equal(protectedResponse.status,302);
+    assert.equal(protectedResponse.headers.get('location'),'https://example.org/admin');
+  }
+  const pmResponse=await marketPage(get(),env,live);
+  assert.match(await pmResponse.text(),/Sources and scan history/);
   assert.equal((page.match(/class="report-filter"/g)??[]).length,14);
   assert.match(page,/Select all<\/button>/);
   assert.match(page,/class="report-table"/);
