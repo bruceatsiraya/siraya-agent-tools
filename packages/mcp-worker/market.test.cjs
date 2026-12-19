@@ -59,6 +59,12 @@ test('new model launch coverage saves sources and keeps the promotional draft in
 test('public details show full links for official and platform model pages',async()=>{
   const db=database(),at='2026-12-18T00:00:00Z';
   const key='mistral/mistral-5-flash';
+  const vendorKey='vendor-mistral/mistral-5-flash';
+  const official='https://docs.mistral.ai/models/mistral-5-flash';
+  db.prepare("INSERT INTO market_source_requests(name,requested,actor,definition) VALUES(?,?,?,?)").bind('Mistral',at,'test',JSON.stringify({
+    id:'vendor-mistral',name:'Mistral',page:'https://docs.mistral.ai/models',pricing:'https://mistral.ai/pricing',docs:official
+  })).run();
+  await persistCatalog(db,'vendor-mistral',at,[{...offer,key:vendorKey,id:'mistral-5-flash',url:official}]);
   await persistCatalog(db,'infron',at,[{...offer,key,id:key,url:'https://infron.ai/api/market/all/models?page=1'}]);
   const openRouterId='mistralai/mistral-5-flash';
   await persistCatalog(db,'openrouter',at,[{...offer,key:openRouterId,id:openRouterId,url:'https://openrouter.ai/api/v1/models'}]);
@@ -70,6 +76,14 @@ test('public details show full links for official and platform model pages',asyn
     'https://openrouter.ai/mistralai/mistral-5-flash'
   ]) assert.ok(html.includes('href="'+url+'">'+url+'</a>'),url);
   assert.match(html,/<td>OpenRouter<\/td><td>mistralai\/mistral-5-flash/);
+  assert.match(html,/<td>Mistral<\/td><td>mistral-5-flash/);
+  assert.match(html,/Origin confirmed/);
+  const oldUrl=new URL(request.url);
+  oldUrl.searchParams.set('model',vendorKey);
+  oldUrl.searchParams.set('input','2000');
+  const redirect=await marketPage(new Request(oldUrl),{SIRAYA_METADATA:db},async()=>({models:[]}));
+  assert.equal(redirect.status,302);
+  assert.equal(redirect.headers.get('location'),'/market?model=mistral%2Fmistral-5-flash&input=2000');
   assert.doesNotMatch(html,/>https:\/\/openrouter\.ai\/api\/v1\/models<\/a>/);
 });
 test('opens verified models on the same details from provider and platform IDs',async()=>{
@@ -94,7 +108,14 @@ test('opens verified models on the same details from provider and platform IDs',
   ]);
   for(const id of [key,openRouterId,bedrockKey,'routing/sonnet-premium']){
     const req=new Request('https://example.org/market?'+new URLSearchParams({model:id}));
-    const html=await (await marketPage(req,{SIRAYA_METADATA:db},async()=>({models:[]}))).text();
+    const render=request=>marketPage(request,{SIRAYA_METADATA:db},async()=>({models:[]}));
+    let response=await render(req);
+    if(id!==key){
+      assert.equal(response.status,302);
+      assert.equal(response.headers.get('location'),'/market?model='+encodeURIComponent(key));
+      response=await render(new Request(new URL(response.headers.get('location'),req.url)));
+    }
+    const html=await response.text();
     assert.ok(html.includes('<h2>'+key+'</h2>'),id);
     for(const url of [originalUrl,platformUrl,bedrockUrl,'https://infron.ai/models/routing/sonnet-premium']){
       assert.ok(html.includes('href="'+url+'">'+url+'</a>'),url);
