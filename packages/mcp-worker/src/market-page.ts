@@ -5,6 +5,7 @@ import { identity, knownOutput, modelFamily, type Offer } from "./market-reader.
 import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
 import { marketClassificationProgress, queueMarketClassification, runMarketClassificationBatch } from "./market-classification-backfill.js";
 import { isAggregatorSource, type MarketSource } from "./market-sources.js";
+import { bedrockModelPage, matchingMarketOffers } from "./market-model-matches.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -350,17 +351,20 @@ export function estimate(source:string,offer:Offer,input:number,output:number) {
 interface Row {source:string;id:string;model_key:string;payload:string;first_seen:string;last_seen:string;baseline:number}
 const officialModelPages = new Map([
   ["mistral/mistral-5-flash", "https://docs.mistral.ai/models/mistral-5-flash"],
-]);
-const openRouterModelKeys = new Map([
-  ["mistral/mistral-5-flash", "mistralai/mistral-5-flash"],
+  ["mistral/mistral-5-nano", "https://docs.mistral.ai/models/mistral-5-nano"],
+  ["anthropic/claude-sonnet-4-6", "https://platform.claude.com/docs/en/models/sonnet-4-6/overview"],
+  ["anthropic/claude-sonnet-5-5", "https://platform.claude.com/docs/en/models/sonnet-5-5/overview"],
 ]);
 
 function modelPageUrl(source: MarketSource, offer: Offer) {
+  const modelUrl = URL.parse(offer.modelUrl ?? "");
+  if (modelUrl?.protocol === "https:" && !modelUrl.username && !modelUrl.password) return modelUrl.href;
   const url = URL.parse(offer.url);
   if (url?.protocol === "https:" && !url.username && !url.password &&
       source.links?.exec(url.pathname)?.[1]?.toLowerCase() === offer.id.toLowerCase()) {
     return url.href;
   }
+  if (source.id === "aws") return bedrockModelPage(offer.id);
   // These platforms use the catalogue ID as the public detail route.
   if (!/^[a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*$/i.test(offer.id)) return;
   if (source.id === "infron") return "https://infron.ai/models/" + offer.id;
@@ -369,24 +373,29 @@ function modelPageUrl(source: MarketSource, offer: Offer) {
 
 const modelPageLink = (url: string) => '<a style="overflow-wrap:anywhere" href="'+esc(url)+'">'+esc(url)+'</a>';
 
-async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boolean) {
+async function details(env:MarketEnv,requested:string,params:URLSearchParams,write:boolean) {
   const db=env.SIRAYA_METADATA;
   const marketSources=await sourcesFor(db);
-  const rows=(await db.prepare(
-    "SELECT * FROM market_offers WHERE model_key=? OR (source='openrouter' AND model_key=?) ORDER BY source"
-  ).bind(key,openRouterModelKeys.get(key)??null).all<Row>()).results;
+  const match=await matchingMarketOffers(db,marketSources,requested);
+  const key=match.key;
+  const records=JSON.stringify(match.rows.map(({source,id})=>[source,id]));
+  const selected="SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)";
+  const rows=(await db.prepare("SELECT * FROM market_offers WHERE (source,id) IN ("+selected+") ORDER BY source,id")
+    .bind(records).all<Row>()).results;
   if(!rows.length)return layout("Model not found",write);
   const count=(k:string,defaultValue:number)=>Math.min(1e9,Math.max(0,Math.floor(Number(params.get(k)??defaultValue)||0)));
   const input=count("input",10000),output=count("output",1000);
-  const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key=?").bind(key).first<Review>();
-  const history=write?(await db.prepare("SELECT source,at,payload FROM market_revisions WHERE (source,id) IN (SELECT source,id FROM market_offers WHERE model_key=?) ORDER BY at DESC LIMIT 50").bind(key).all<{source:string;at:string;payload:string}>()).results:[];
+  const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key IN (?,?) ORDER BY model_key=? DESC LIMIT 1")
+    .bind(key,requested,key).first<Review>();
+  const history=write?(await db.prepare("SELECT source,at,payload FROM market_revisions WHERE (source,id) IN ("+selected+") ORDER BY at DESC LIMIT 50")
+    .bind(records).all<{source:string;at:string;payload:string}>()).results:[];
   const parts=await Promise.all(rows.map(async row=>{
     const s=marketSources.find(x=>x.id===row.source)!;
     const o=JSON.parse(row.payload) as Offer;
     const modelPage = modelPageUrl(s, o);
     const official = URL.parse(o.classification?.url ?? "");
     const officialPage = official?.protocol === "https:" && !official.username && !official.password &&
-      official.pathname.replace(/\.md$|\/$/g, "").split("/").at(-1)?.toLowerCase() === key.split("/").at(-1)
+      official.pathname.replace(/\/$/, "").replace(/\.md$/, "").split("/").at(-1)?.toLowerCase() === match.normalized.split("/").at(-1)
       ? official.href : undefined;
     const doc=write?await db.prepare("SELECT digest FROM market_documents WHERE source=? AND kind='pricing' ORDER BY at DESC LIMIT 1").bind(s.id).first<{digest:string}>():null;
     const prices=doc?await env.SIRAYA_REGISTRY.get("market:document:"+doc.digest):null;
@@ -409,20 +418,20 @@ async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boo
       esc(o.listed??row.first_seen.slice(0,10))+(o.listed?" (source)":" (first scan)"),esc(o.deprecated??"Unknown"),esc(o.eol??"Unknown"),esc(o.idType??"—")];
     return {cells, modelPage, officialPage};
   }));
-  const vendor=key.split("/")[0];
+  const vendor=match.normalized.split("/")[0];
   const aggregators=new Set(marketSources.filter(isAggregatorSource).map(source=>source.id));
   const verified=rows.some(row=>!aggregators.has(row.source)&&originMatches(row.source,vendor));
   const offerHeaders=["Channel","Model ID","Input → output","Text estimate","Terms and sources","Listed","Deprecation","EOL","ID type"];
   const origins=parts.filter((_,i)=>!aggregators.has(rows[i].source)).map(part=>part.cells);
   const platforms=parts.filter((_,i)=>aggregators.has(rows[i].source))
     .map(part=>[...part.cells,verified?"Origin confirmed":"Needs verification"]);
-  const knownOfficial=officialModelPages.get(key);
+  const knownOfficial=officialModelPages.get(match.normalized);
   const officialPages=[...new Set([knownOfficial,...parts.map(part=>part.officialPage)].filter((url):url is string=>!!url))]
     .filter(url=>!parts.some(part=>part.modelPage===url));
   const hidden='<input type="hidden" name="model" value="'+esc(key)+'">';
   const siraya=Object.entries(await officialPrices(env.SIRAYA_REGISTRY)).find(([id])=>identity(id)===key);
   const sirayaPrice=siraya?'<h2>SIRAYA list prices</h2>'+priceDetails(siraya[1],esc):'';
-  return layout('<h2>'+esc(modelLabel(key))+'</h2>'+
+  return layout('<h2>'+esc(modelLabel(match.normalized))+'</h2>'+
     (officialPages.length?'<p>Official model documentation<br>'+officialPages.map(modelPageLink).join('<br>')+'</p>':'')+
     '<form>'+hidden+'<label>Uncached text input tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>Output tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>Compare request cost</button></form>'+
     (origins.length?'<h3>Original providers</h3>'+table(offerHeaders,origins):'')+
