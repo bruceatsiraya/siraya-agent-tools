@@ -299,7 +299,7 @@ export async function salesRoute(request: Request, env: AuthEnv, loadCatalogRows
     const active = view==='policies' && product ? 'policies' :
       view==='history' || ['q','status','page'].some(key=>url.searchParams.has(key)) ? 'history' : 'workbench';
     const pricingMode = product && (!canQuote || url.searchParams.get('mode') === 'pricing');
-    const rows = await loadRows(pricingMode);
+    const rows = await loadRows(true);
     const search = (url.searchParams.get('q') ?? '').trim().slice(0,120);
     const statusFilter = url.searchParams.get('status') ?? '';
     const pageNumber = Math.min(1_000_000, Math.max(1, parseInt(url.searchParams.get('page') ?? '', 10) || 1));
