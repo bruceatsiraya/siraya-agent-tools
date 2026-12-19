@@ -38,3 +38,15 @@ test('existing quote classification is corrected without changing the price snap
   assert.equal(cells[5],'LLM');
   for(const index of [0,2,3,4,6,7,8,9,10,11,12,13,14])assert.equal(corrected[index],cells[index]);
 });
+
+test('pricing keeps standalone snapshots and independent variants, removing only paired aliases', async () => {
+  const models = [
+    {id:'gpt-5'}, {id:'gpt-5-2025-08-07'}, {id:'gpt-5.2-2025-12-11'},
+    {id:'face-swap-spicy'}, {id:'custom', alias_of:'gpt-5'},
+    {id:'short', alias_of:'short-20260101'}, {id:'short-20260101'}
+  ].map(raw => sdk.inferCapabilities(raw));
+  const db = {prepare: () => ({all: async () => ({results: []})})};
+  const rows = await modelListRows(db, {models});
+  assert.deepEqual(rows.map(row => row.cells[3]).sort(),
+    ['face-swap-spicy', 'gpt-5', 'gpt-5.2-2025-12-11', 'short-20260101']);
+});

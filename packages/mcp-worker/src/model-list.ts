@@ -43,6 +43,21 @@ export function visibleModel(model: SirayaModelCapability): boolean {
     && model.raw.nsfw !== true;
 }
 
+export function pricingModels(registry: SirayaRegistry) {
+  const ids = new Set(registry.models.map(model => model.id));
+  const canonical = registry.models.filter(({ id, raw }) => {
+    const target = raw.alias_of ?? raw.aliasOf;
+    return typeof target !== "string" || target === id || !ids.has(target);
+  });
+  const canonicalIds = new Set(canonical.map(model => model.id));
+  return canonical.filter(({ id }) => {
+
+    // Keep a standalone snapshot when the router has no undated counterpart.
+    const base = id.replace(/[-_]20\d{2}(?:[-_]\d{2}[-_]\d{2}|\d{4})$/, "");
+    return base === id || !canonicalIds.has(base);
+  });
+}
+
 const families: Record<string, string> = {
   claude: "Anthropic", gpt: "OpenAI", gemini: "Google", grok: "xAI", seed: "BytePlus",
   deepseek: "DeepSeek", glm: "GLM", qwen: "Qwen", kimi: "Kimi", minimax: "MiniMax"
@@ -60,7 +75,7 @@ export function correctQuoteIdentity(cells: Cell[]): Cell[] {
   const corrected=[...cells];corrected[1]=model.providerName;corrected[5]=modelCategory(model);return corrected;
 }
 
-export async function modelListRows(db: D1Database, registry: SirayaRegistry, prices: Record<string,CatalogPrice> = {}) {
+export async function modelListRows(db: D1Database, registry: SirayaRegistry, prices: Record<string,CatalogPrice> = {}, scope: "pricing" | "quote" = "pricing") {
   const [specs, measurements, overrides] = await Promise.all([
     db.prepare("SELECT model_id,rpm,tpm,discount,baseline FROM model_list_specs").all<Spec>(),
     db.prepare("SELECT * FROM model_list_benchmarks").all<Benchmark>(),
@@ -69,7 +84,8 @@ export async function modelListRows(db: D1Database, registry: SirayaRegistry, pr
   const byId = new Map(specs.results.map(spec => [spec.model_id, spec]));
   const manualById = new Map(overrides.results.map(row => [row.model_id, JSON.parse(row.values_json) as ManualValues]));
   const bySource = new Map(measurements.results.map(metric => [metric.model_id + "|" + metric.source, metric]));
-  return registry.models.filter(visibleModel).map(model => {
+  const models = scope === "pricing" ? pricingModels(registry) : registry.models.filter(visibleModel);
+  return models.map(model => {
     const spec = byId.get(model.id);
     const seed: Cell[] = spec?.baseline ? JSON.parse(spec.baseline) : [];
     const category = modelCategory(model);
@@ -126,7 +142,7 @@ export async function saveListSpecs(db: D1Database, registry: SirayaRegistry, ed
   if (!Array.isArray(edits) || !edits.length || edits.length > registry.models.length) {
     throw new Error("Invalid number of model edits.");
   }
-  const allowed = new Set(registry.models.filter(visibleModel).map(model => model.id));
+  const allowed = new Set(pricingModels(registry).map(model => model.id));
   const seen = new Set<string>();
   const statements = edits.map(edit => {
     const { id, values } = edit ?? {};

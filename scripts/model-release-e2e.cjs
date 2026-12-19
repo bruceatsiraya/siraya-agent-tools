@@ -110,6 +110,14 @@ async function main() {
     const release = (cookie, status, expected, code) => call('POST', '/admin/model-release', code,
       { cookie, data: { model, status, expected, note: 'Isolated model release validation' } });
     assert.deepEqual(await indexed(), [baseline.id]);
+    const catalog = await call('GET', '/model-list', 200);
+    const ids = [...catalog.body.matchAll(/<tr data-factor="[^"]*" data-id="([^"]+)"/g)].map(match => match[1]).sort();
+    assert.deepEqual(ids, [baseline.id, model].sort());
+    for (const path of ['/sales', '/sales?mode=pricing']) {
+      const pricing = await call('GET', path, 200, { cookie: bruce });
+      const data = pricing.body.match(/<script id="pricing-data" type="application\/json">([\s\S]*?)<\/script>/);
+      assert.deepEqual(JSON.parse(data[1]).map(row => row.id).sort(), ids);
+    }
     await release(bruce, 'published', 'discovered', 409);
     await release(tech, 'verified', 'discovered', 200);
     await release(tech, 'published', 'verified', 403);

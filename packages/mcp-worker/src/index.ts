@@ -16,7 +16,7 @@ import {
   type SirayaModelCapability,
   type SirayaRegistry
 } from "@siraya/agent";
-import { modelListRows, visibleModel, saveListSpecs, importListSpecs, applyExportDiscounts } from "./model-list.js";
+import { modelListRows, pricingModels, saveListSpecs, importListSpecs, applyExportDiscounts } from "./model-list.js";
 import { modelListPage, modelListScript } from "./model-list-page.js";
 import { modelListImportScript } from "./model-list-import.js";
 import { exportModelList } from "./model-list-xlsx.js";
@@ -71,7 +71,7 @@ export default {
       try {
         return await salesRoute(request, env, async (includePrivate = false) => {
           const { registry } = await getListRegistry(env);
-          const rows = await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY));
+          const rows = await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY), includePrivate ? "pricing" : "quote");
           return visibleRows(env.SIRAYA_METADATA, rows, includePrivate);
         });
       } catch (error) {
@@ -188,7 +188,7 @@ async function serveModelList(request: Request, env: Env, url: URL): Promise<Res
     if (request.method === "POST" && !isSameOrigin(request, url)) return json({ error: "invalid_origin" }, 403);
     const { registry, live } = await getListRegistry(env);
     const rows = await visibleRows(env.SIRAYA_METADATA,
-      await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY)), admin);
+      await modelListRows(env.SIRAYA_METADATA, registry, await officialPrices(env.SIRAYA_REGISTRY)), true);
     if (!exporting) return modelListPage(rows, registry.generatedAt, live, admin);
     const compact = url.searchParams.get("layout") === "model";
     if (request.method === "GET") return exportModelList(rows.map(row => row.cells),rows,compact);
@@ -424,7 +424,7 @@ async function handleAdmin(request: Request, env: Env, url: URL): Promise<Respon
       }
       if (request.method === "PATCH") {
         const { registry } = await getListRegistry(env);
-        if (!registry.models.some(model => model.id === parts[2] && visibleModel(model))) {
+        if (!pricingModels(registry).some(model => model.id === parts[2])) {
           return json({ error: "not_found" }, 404);
         }
         await saveListSpecs(env.SIRAYA_METADATA, registry, [{ id: parts[2], values: asRecord(await request.json()) }]);
