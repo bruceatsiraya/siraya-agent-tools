@@ -51,6 +51,8 @@ test('new model launch coverage saves sources and keeps the promotional draft in
   const publicPage=await render();
   assert.ok(publicPage.includes('href="'+article+'">'+article+'</a>'));
   assert.match(publicPage,/Launch summary \[1\]/);
+  assert.match(publicPage,/href="#promotional-draft">查看宣傳稿/);
+  assert.match(publicPage,/href="\/admin">登入管理後台/);
   assert.doesNotMatch(publicPage,/Draft for review/);
   assert.match(await render({authorization:'Bearer staff'}),/Compare grok-4[\s\S]+Draft for review/);
 });
