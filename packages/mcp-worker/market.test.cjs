@@ -23,6 +23,20 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('public details show full links for official and platform model pages',async()=>{
+  const db=database(),at='2026-12-18T00:00:00Z';
+  const key='mistral/mistral-5-flash';
+  await persistCatalog(db,'infron',at,[{...offer,key,id:key,url:'https://infron.ai/api/market/all/models?page=1'}]);
+  await persistCatalog(db,'openrouter',at,[{...offer,key,id:'mistralai/mistral-5-flash',url:'https://openrouter.ai/api/v1/models'}]);
+  const request=new Request('https://example.org/market?'+new URLSearchParams({model:key}));
+  const html=await (await marketPage(request,{SIRAYA_METADATA:db},async()=>({models:[]}))).text();
+  for(const url of [
+    'https://docs.mistral.ai/models/mistral-5-flash',
+    'https://infron.ai/models/mistral/mistral-5-flash',
+    'https://openrouter.ai/mistralai/mistral-5-flash'
+  ]) assert.ok(html.includes('href="'+url+'">'+url+'</a>'),url);
+  assert.doesNotMatch(html,/>https:\/\/openrouter\.ai\/api\/v1\/models<\/a>/);
+});
 test('reads same-origin model references in the Google Markdown catalogue',()=>{
   const s=marketSources.find(x=>x.id==='google');
   const text='[Gemini](/docs/models/gemini-4-carbon) [other](https://elsewhere.example/docs/models/gemini-4-other)';
