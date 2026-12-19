@@ -376,11 +376,13 @@ const modelPageLink = (url: string) => '<a style="overflow-wrap:anywhere" href="
 
 function launchBriefSection(brief:LaunchBrief,write:boolean) {
   const text=(value:string)=>'<p style="white-space:pre-wrap">'+esc(value)+'</p>';
-  return '<h2>Launch coverage</h2>'+text(brief.summary)+
+  return '<h2 id="launch-coverage" style="scroll-margin-top:6rem">Launch coverage</h2>'+text(brief.summary)+
     '<ol>'+brief.articles.map(article=>'<li>'+esc(article.title)+'<br>'+modelPageLink(article.url)+'</li>').join("")+'</ol>'+
     (write?'<h2>Comparable models and promotional draft</h2>'+text(brief.comparison)+
       (brief.peers.length?'<ul>'+brief.peers.map(peer=>'<li>'+link(parameter("model",peer.key),peer.key)+'</li>').join("")+'</ul>':'')+
-      '<h3 id="promotional-draft">Promotional draft</h3>'+text(brief.draft):'');
+      '<h3 id="promotional-draft" style="scroll-margin-top:6rem">Promotional draft</h3>'+text(brief.draft):
+      '<h3 id="promotional-draft" style="scroll-margin-top:6rem">宣傳稿</h3>'+
+      '<p>請使用產品管理員帳號登入，然後回到此頁查看宣傳稿與同品類比較。 '+link("/admin","登入管理後台")+'</p>');
 }
 
 async function details(env:MarketEnv,requested:string,params:URLSearchParams,write:boolean) {
@@ -445,6 +447,7 @@ async function details(env:MarketEnv,requested:string,params:URLSearchParams,wri
   const siraya=Object.entries(await officialPrices(env.SIRAYA_REGISTRY)).find(([id])=>identity(id)===key);
   const sirayaPrice=siraya?'<h2>SIRAYA list prices</h2>'+priceDetails(siraya[1],esc):'';
   return layout('<h2>'+esc(modelLabel(match.normalized))+'</h2>'+
+    (launch?'<nav aria-label="上市資料">'+link("#launch-coverage","上市摘要與來源")+link("#promotional-draft","查看宣傳稿")+'</nav>':'')+
     (officialPages.length?'<p>Official model documentation<br>'+officialPages.map(modelPageLink).join('<br>')+'</p>':'')+
     '<form>'+hidden+'<label>Uncached text input tokens <input type="number" min="0" name="input" value="'+input+'"></label><label>Output tokens <input type="number" min="0" name="output" value="'+output+'"></label><button>Compare request cost</button></form>'+
     (origins.length?'<h3>Original providers</h3>'+table(offerHeaders,origins):'')+
