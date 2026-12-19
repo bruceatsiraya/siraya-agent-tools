@@ -380,7 +380,7 @@ function launchBriefSection(brief:LaunchBrief,write:boolean) {
     '<ol>'+brief.articles.map(article=>'<li>'+esc(article.title)+'<br>'+modelPageLink(article.url)+'</li>').join("")+'</ol>'+
     (write?'<h2>Comparable models and promotional draft</h2>'+text(brief.comparison)+
       (brief.peers.length?'<ul>'+brief.peers.map(peer=>'<li>'+link(parameter("model",peer.key),peer.key)+'</li>').join("")+'</ul>':'')+
-      '<h3>Promotional draft</h3>'+text(brief.draft):'');
+      '<h3 id="promotional-draft">Promotional draft</h3>'+text(brief.draft):'');
 }
 
 async function details(env:MarketEnv,requested:string,params:URLSearchParams,write:boolean) {
