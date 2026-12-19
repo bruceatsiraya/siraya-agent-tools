@@ -14,6 +14,7 @@ export interface Offer {
   inputs: string[];
   outputs: string[];
   url: string;
+  modelUrl?: string;
   evidence: string;
   listed?: string;
   listedUrl?: string;
@@ -103,7 +104,11 @@ export function readPage(source: MarketSource, html: string, url: string) {
       try { link = new URL(match[1] ?? match[2],url); } catch { continue; }
       if (link.origin !== new URL(url).origin) continue;
       const id = source.links.exec(link.pathname)?.[1];
-      if (id) add(id,id,link.href);
+      if (id) {
+        add(id,id,link.href);
+        const row=rows.get(id.toLowerCase());
+        if(row && link.protocol==="https:")row.modelUrl=link.href;
+      }
     }
   } else if (source.pattern) {
     for (const line of visibleText(clean).split("\n")) {

@@ -39,6 +39,36 @@ test('public details show full links for official and platform model pages',asyn
   assert.match(html,/<td>OpenRouter<\/td><td>mistralai\/mistral-5-flash/);
   assert.doesNotMatch(html,/>https:\/\/openrouter\.ai\/api\/v1\/models<\/a>/);
 });
+test('opens verified models on the same details from provider and platform IDs',async()=>{
+  const db=database(),at='2026-12-18T00:00:00Z';
+  const key='anthropic/claude-sonnet-5-5';
+  const openRouterId='anthropic/claude-sonnet-5.5';
+  const bedrockKey='aws/claude sonnet 5.5';
+  const platformUrl='https://openrouter.ai/'+openRouterId;
+  const bedrockUrl='https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html';
+  const originalUrl='https://platform.claude.com/docs/en/models/sonnet-5-5/overview';
+  const mapping=(id,field='upstream_model_id')=>({id,field,url:'https://infron.ai/api/market/all/models'});
+  const original=(id)=>({...offer,id,key:'anthropic/'+id,url:originalUrl});
+  await persistCatalog(db,'anthropic',at,[original('claude-sonnet-5-5'),original('claude-sonnet-5')]);
+  await persistCatalog(db,'aws',at,[{...offer,id:'Claude Sonnet 5.5',key:bedrockKey}]);
+  await persistCatalog(db,'openrouter',at,[{...offer,id:openRouterId,key:openRouterId,
+    upstreamCandidates:[mapping('anthropic/claude-sonnet-5.5-20260928','canonical_slug')]}]);
+  await persistCatalog(db,'infron',at,[
+    {...offer,id:'routing/sonnet-premium',key:'routing/sonnet-premium',upstreamCandidates:[mapping(key)]},
+    {...offer,id:'routing/conflicting',key:'routing/conflicting',upstreamCandidates:[mapping(key),mapping('anthropic/claude-sonnet-5')]},
+    {...offer,id:'routing/replaced',key:'routing/replaced',apiId:'claude-sonnet-5-5',idType:'Replacement'},
+    {...offer,id:'another/claude-sonnet-5-5',key:'another/claude-sonnet-5-5',upstreamCandidates:[mapping(key,'hugging_face_id')]}
+  ]);
+  for(const id of [key,openRouterId,bedrockKey,'routing/sonnet-premium']){
+    const req=new Request('https://example.org/market?'+new URLSearchParams({model:id}));
+    const html=await (await marketPage(req,{SIRAYA_METADATA:db},async()=>({models:[]}))).text();
+    assert.ok(html.includes('<h2>'+key+'</h2>'),id);
+    for(const url of [originalUrl,platformUrl,bedrockUrl,'https://infron.ai/models/routing/sonnet-premium']){
+      assert.ok(html.includes('href="'+url+'">'+url+'</a>'),url);
+    }
+    assert.doesNotMatch(html,/routing\/(?:conflicting|replaced)|another\/claude-sonnet-5-5/);
+  }
+});
 test('reads same-origin model references in the Google Markdown catalogue',()=>{
   const s=marketSources.find(x=>x.id==='google');
   const text='[Gemini](/docs/models/gemini-4-carbon) [other](https://elsewhere.example/docs/models/gemini-4-other)';
