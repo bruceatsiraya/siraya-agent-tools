@@ -7,10 +7,11 @@ const {persistCatalog}=load('packages/mcp-worker/src/market-scan.ts');
 const {readPage,identity}=load('packages/mcp-worker/src/market-reader.ts');
 const {estimate,marketPage}=load('packages/mcp-worker/src/market-page.ts');
 const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
+const {buildNextLaunchBrief}=load('packages/mcp-worker/src/market-launch-brief.ts');
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
-  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0014_ai_usage.sql','0015_market_source_renames.sql','0016_market_classification_backfill.sql']){
+  for(const migration of ['0009_market.sql','0013_market_source_controls.sql','0014_ai_usage.sql','0015_market_source_renames.sql','0016_market_classification_backfill.sql','0020_market_launch_briefs.sql']){
     sqlite.exec(readFileSync(__dirname+'/migrations/'+migration,'utf8'));
   }
   return {prepare(sql){
@@ -23,6 +24,36 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('new model launch coverage saves sources and keeps the promotional draft in the editor view',async t=>{
+  const db=database(),key='xai/grok-5';
+  await persistCatalog(db,'openrouter','2026-12-17T00:00:00Z',[offer]);
+  await persistCatalog(db,'openrouter','2026-12-18T00:00:00Z',[offer,{...offer,key,id:'grok-5'}]);
+  const article='https://press.example.com/blog/grok-5';
+  t.mock.method(globalThis,'fetch',async raw=>{
+    const url=new URL(raw);
+    if(url.hostname==='www.bing.com')return new Response('<item><link>'+article+'</link></item>');
+    if(url.hostname==='html.duckduckgo.com')return new Response('');
+    if(url.hostname==='cloudflare-dns.com')return Response.json({Status:0,Answer:[{type:1,data:'93.184.216.34'}]});
+    if(url.href===article)return new Response('<title>Grok-5 launch</title><article>'+('Grok-5 release notes. '.repeat(25))+'</article>');
+    if(url.pathname==='/v1/chat/completions')return Response.json({choices:[{message:{content:JSON.stringify({
+      summary:'Launch summary [1]',comparison:'Compare grok-4',draft:'Draft for review'
+    })}}]});
+    throw Error('Unexpected request: '+url.href);
+  });
+  const env={SIRAYA_METADATA:db,SIRAYA_API_KEY:'test',ADMIN_TOKEN:'staff'};
+  const at=Date.parse('2026-12-18T00:04:00Z');
+  await buildNextLaunchBrief(env,at);
+  const calls=fetch.mock.callCount();
+  await buildNextLaunchBrief(env,at+240000);
+  assert.equal(fetch.mock.callCount(),calls);
+  const path='https://example.org/market?'+new URLSearchParams({model:key});
+  const render=async (headers)=> (await marketPage(new Request(path,{headers}),env,async()=>({models:[]}))).text();
+  const publicPage=await render();
+  assert.ok(publicPage.includes('href="'+article+'">'+article+'</a>'));
+  assert.match(publicPage,/Launch summary \[1\]/);
+  assert.doesNotMatch(publicPage,/Draft for review/);
+  assert.match(await render({authorization:'Bearer staff'}),/Compare grok-4[\s\S]+Draft for review/);
+});
 test('public details show full links for official and platform model pages',async()=>{
   const db=database(),at='2026-12-18T00:00:00Z';
   const key='mistral/mistral-5-flash';

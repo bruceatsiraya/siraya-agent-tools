@@ -3,6 +3,7 @@ import { aiAdminPage } from "./ai-admin.js";
 import { marketPage } from "./market-page.js";
 import { runMarketClassificationBatch } from "./market-classification-backfill.js";
 import { logRouterSnapshot, marketTick } from "./market-scan.js";
+import { buildNextLaunchBrief } from "./market-launch-brief.js";
 import {
   CAPABILITY_TAXONOMY,
   buildRegistry,
@@ -145,7 +146,8 @@ export default {
 
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === "*/4 * * * *") {
-      ctx.waitUntil(marketTick(env,event.scheduledTime));
+      ctx.waitUntil(marketTick(env,event.scheduledTime).then(()=>buildNextLaunchBrief(env,event.scheduledTime))
+        .catch(error=>console.error("Market scan or launch brief failed",error)));
       ctx.waitUntil(runMarketClassificationBatch(env));
       if(new Date(event.scheduledTime).getUTCMinutes()===0) {
         ctx.waitUntil(logRouterSnapshot(env.SIRAYA_METADATA,event.scheduledTime,()=>fetchBaseRegistry(env)));

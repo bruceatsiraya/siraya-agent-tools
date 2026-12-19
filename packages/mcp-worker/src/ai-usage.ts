@@ -9,6 +9,7 @@ export const aiFeatures = {
   research: { label: "Model metadata research", kind: "chat" },
   discovery: { label: "Market source discovery", kind: "chat" },
   classification: { label: "Market model classification", kind: "chat" },
+  marketLaunch: { label: "Market launch briefs", kind: "chat" },
   alibaba: { label: "Alibaba Cloud verification", kind: "probe" },
   tencent: { label: "Tencent Cloud verification", kind: "probe" }
 } as const;
