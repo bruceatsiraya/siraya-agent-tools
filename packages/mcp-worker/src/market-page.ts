@@ -6,6 +6,7 @@ import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./marke
 import { marketClassificationProgress, queueMarketClassification, runMarketClassificationBatch } from "./market-classification-backfill.js";
 import { isAggregatorSource, type MarketSource } from "./market-sources.js";
 import { bedrockModelPage, matchingMarketOffers } from "./market-model-matches.js";
+import type { LaunchBrief } from "./market-launch-brief.js";
 import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
@@ -373,6 +374,15 @@ function modelPageUrl(source: MarketSource, offer: Offer) {
 
 const modelPageLink = (url: string) => '<a style="overflow-wrap:anywhere" href="'+esc(url)+'">'+esc(url)+'</a>';
 
+function launchBriefSection(brief:LaunchBrief,write:boolean) {
+  const text=(value:string)=>'<p style="white-space:pre-wrap">'+esc(value)+'</p>';
+  return '<h2>Launch coverage</h2>'+text(brief.summary)+
+    '<ol>'+brief.articles.map(article=>'<li>'+esc(article.title)+'<br>'+modelPageLink(article.url)+'</li>').join("")+'</ol>'+
+    (write?'<h2>Comparable models and promotional draft</h2>'+text(brief.comparison)+
+      (brief.peers.length?'<ul>'+brief.peers.map(peer=>'<li>'+link(parameter("model",peer.key),peer.key)+'</li>').join("")+'</ul>':'')+
+      '<h3>Promotional draft</h3>'+text(brief.draft):'');
+}
+
 async function details(env:MarketEnv,requested:string,params:URLSearchParams,write:boolean) {
   const db=env.SIRAYA_METADATA;
   const marketSources=await sourcesFor(db);
@@ -383,6 +393,9 @@ async function details(env:MarketEnv,requested:string,params:URLSearchParams,wri
   const rows=(await db.prepare("SELECT * FROM market_offers WHERE (source,id) IN ("+selected+") ORDER BY source,id")
     .bind(records).all<Row>()).results;
   if(!rows.length)return layout("Model not found",write);
+  const launch=await db.prepare("SELECT payload FROM market_launch_briefs WHERE payload IS NOT NULL "+
+    "AND model_key IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1")
+    .bind(JSON.stringify([...new Set([key,...rows.map(row=>row.model_key)])])).first<{payload:string}>();
   const count=(k:string,defaultValue:number)=>Math.min(1e9,Math.max(0,Math.floor(Number(params.get(k)??defaultValue)||0)));
   const input=count("input",10000),output=count("output",1000);
   const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key IN (?,?) ORDER BY model_key=? DESC LIMIT 1")
@@ -437,6 +450,7 @@ async function details(env:MarketEnv,requested:string,params:URLSearchParams,wri
     (origins.length?'<h3>Original providers</h3>'+table(offerHeaders,origins):'')+
     (platforms.length?'<h3>Aggregators</h3>'+table([...offerHeaders,"Origin verification"],platforms):'')+
     '<details><summary>Review checklist</summary><ol><li>Verify the exact model version and lifecycle dates against official documentation. Record ambiguous aliases and supporting URLs.</li><li>Verify availability for the target region and account, then run a representative request.</li><li>Compare billing for the same workload. Record price, limits, expected margin and any commercial or privacy constraints.</li><li>Record the proposed decision, owner, evidence and follow-up date in the review rationale.</li></ol></details>'+
+    (launch?launchBriefSection(JSON.parse(launch.payload) as LaunchBrief,write):"")+
     sirayaPrice+'<h2>Listing review</h2><p>'+esc(review?(write?[decisionLabel(review.decision),review.note,review.actor,review.updated].join(" · "):decisionLabel(review.decision)):"Pending review")+'</p>'+
     (write?form("review",hidden+'<select name="decision">'+decisions.map(d=>'<option '+(review?.decision===d?'selected':'')+' value="'+d+'">'+decisionLabel(d)+'</option>').join('')+'</select><input name="note" maxlength="2000" placeholder="Review rationale" value="'+esc(review?.note)+'">',"Save review"):"")+
     (write?'<h2>Change history</h2>'+history.map(h=>'<details><summary>'+esc(h.at+" · "+h.source)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(h.payload),null,2))+'</pre></details>').join(""):""),write);
