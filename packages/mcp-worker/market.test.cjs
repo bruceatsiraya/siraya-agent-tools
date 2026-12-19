@@ -101,6 +101,7 @@ test('opens verified models on the same details from provider and platform IDs',
   await persistCatalog(db,'openrouter',at,[{...offer,id:openRouterId,key:openRouterId,
     upstreamCandidates:[mapping('anthropic/claude-sonnet-5.5-20260928','canonical_slug')]}]);
   await persistCatalog(db,'infron',at,[
+    {...offer,id:openRouterId,key:openRouterId},
     {...offer,id:'routing/sonnet-premium',key:'routing/sonnet-premium',upstreamCandidates:[mapping(key)]},
     {...offer,id:'routing/conflicting',key:'routing/conflicting',upstreamCandidates:[mapping(key),mapping('anthropic/claude-sonnet-5')]},
     {...offer,id:'routing/replaced',key:'routing/replaced',apiId:'claude-sonnet-5-5',idType:'Replacement'},

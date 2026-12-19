@@ -109,6 +109,14 @@ export async function matchingMarketOffers(db: D1Database, sources: MarketSource
   const originals = new Set(records.filter(isOriginal).map(ownKey));
   const grouped = records.map(row => {
     const own = ownKey(row);
+    // Claude 4.6 and later use pinned, dateless official IDs. Some
+    // aggregators spell the same version with a dot instead of a hyphen.
+    const dottedClaude = /^anthropic\/claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)\.(\d+)$/.exec(own);
+    if (!isOriginal(row) && dottedClaude &&
+      (Number(dottedClaude[1])>4 || (dottedClaude[1]==="4" && Number(dottedClaude[2])>=6))) {
+      const official = own.replace(".","-");
+      if(originals.has(official))return {row,key:official};
+    }
     if (row.id_type === "Alias / equivalent" && row.api_id && validModelId(row.api_id) && own.includes("/")) {
       const target = modelKey(row.api_id.includes("/") ? row.api_id : own.split("/")[0]+"/"+row.api_id);
       if (originals.has(target)) return {row, key: target};
