@@ -97,9 +97,18 @@ export async function matchingMarketOffers(db: D1Database, sources: MarketSource
     "json_extract(payload,'$.apiId') api_id,json_extract(payload,'$.idType') id_type FROM market_offers ORDER BY source,id"
   ).all<ModelReference>()).results.filter(row => sourceById.has(row.source));
   const isOriginal = (row: ModelReference) => !isAggregatorSource(sourceById.get(row.source)!);
-  const originals = new Set(records.filter(isOriginal).map(row => modelKey(row.model_key)));
+  const ownKey = (row: ModelReference) => {
+    // Discovery adds vendor- to named first-party sources. Strip that prefix
+    // only from their own exact catalogue IDs, never from an unrelated listing.
+    const publisher = /^vendor-(?!domain-)([\w.-]+)$/.exec(row.source)?.[1];
+    if (publisher && isOriginal(row) && row.model_key === row.source+"/"+row.id.toLowerCase()) {
+      return modelKey(publisher+"/"+row.id);
+    }
+    return modelKey(row.model_key);
+  };
+  const originals = new Set(records.filter(isOriginal).map(ownKey));
   const grouped = records.map(row => {
-    const own = modelKey(row.model_key);
+    const own = ownKey(row);
     if (row.id_type === "Alias / equivalent" && row.api_id && validModelId(row.api_id) && own.includes("/")) {
       const target = modelKey(row.api_id.includes("/") ? row.api_id : own.split("/")[0]+"/"+row.api_id);
       if (originals.has(target)) return {row, key: target};
@@ -134,7 +143,6 @@ export async function matchingMarketOffers(db: D1Database, sources: MarketSource
   const normalized = matchedKey ?? modelKey(requested);
   const matches = keys.size > 1 ? exact : grouped.filter(({key}) => key === normalized);
   const rows = matches.map(({row}) => row);
-  const primary = rows.find(row => isOriginal(row) && row.model_key === normalized) ??
-    rows.find(isOriginal) ?? rows.find(row => row.model_key === normalized) ?? rows.find(row => row.model_key === requested);
-  return {rows, key: primary?.model_key ?? requested, normalized: keys.size > 1 ? requested : normalized};
+  const primary = rows.find(row => row.model_key === normalized) ?? rows.find(isOriginal) ?? rows[0];
+  return {rows, key: keys.size > 1 ? requested : primary?.model_key ?? requested, normalized: keys.size > 1 ? requested : normalized};
 }

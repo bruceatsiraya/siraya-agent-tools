@@ -34,7 +34,7 @@ type Review={decision:string;note:string;actor:string;updated:string};
 const decisions=["待評估","評估中","計畫上架","暫緩"];
 const reviewLabels=["Pending review","In review","Planned","Deferred"];
 const decisionLabel=(value:string)=>reviewLabels[decisions.indexOf(value)]??value;
-const originMatches=(source:string,vendor:string)=>(originalVendors[source]??source)===vendor;
+const originMatches=(source:string,vendor:string)=>(originalVendors[source]??source)===vendor||source==="vendor-"+vendor;
 const originalVendors:Record<string,string>={anthropic:"anthropic",google:"google",openai:"openai",xai:"xai",deepseek:"deepseek",minimax:"minimax",zai:"zhipu",moonshot:"moonshot",byteplus:"byteplus",alibaba:"alibaba",tencent:"tencent",kling:"kuaishou"};
 const reportHeaders=["Model","Family","Output","Origin providers","Aggregators","Origin verification","Router status","Listed date","Date source","Deprecation","EOL","Discovery","Review","Lifecycle","ID type"];
 function report(rows:string[][],showAggregators:boolean) {
@@ -390,18 +390,24 @@ async function details(env:MarketEnv,requested:string,params:URLSearchParams,wri
   const marketSources=await sourcesFor(db);
   const match=await matchingMarketOffers(db,marketSources,requested);
   const key=match.key;
+  if(key!==requested){
+    const target=new URLSearchParams(params);
+    target.set("model",key);
+    return new Response(null,{status:302,headers:{location:"/market?"+target,"cache-control":"no-store"}});
+  }
   const records=JSON.stringify(match.rows.map(({source,id})=>[source,id]));
+  const keys=JSON.stringify([...new Set([key,...match.rows.map(row=>row.model_key)])]);
   const selected="SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)";
   const rows=(await db.prepare("SELECT * FROM market_offers WHERE (source,id) IN ("+selected+") ORDER BY source,id")
     .bind(records).all<Row>()).results;
   if(!rows.length)return layout("Model not found",write);
   const launch=await db.prepare("SELECT payload FROM market_launch_briefs WHERE payload IS NOT NULL "+
-    "AND model_key IN (SELECT value FROM json_each(?)) ORDER BY updated DESC LIMIT 1")
-    .bind(JSON.stringify([...new Set([key,...rows.map(row=>row.model_key)])])).first<{payload:string}>();
+    "AND model_key IN (SELECT value FROM json_each(?)) ORDER BY model_key=? DESC, updated DESC LIMIT 1")
+    .bind(keys,key).first<{payload:string}>();
   const count=(k:string,defaultValue:number)=>Math.min(1e9,Math.max(0,Math.floor(Number(params.get(k)??defaultValue)||0)));
   const input=count("input",10000),output=count("output",1000);
-  const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key IN (?,?) ORDER BY model_key=? DESC LIMIT 1")
-    .bind(key,requested,key).first<Review>();
+  const review=await db.prepare("SELECT * FROM market_reviews WHERE model_key IN (SELECT value FROM json_each(?)) "+
+    "ORDER BY model_key=? DESC, updated DESC LIMIT 1").bind(keys,key).first<Review>();
   const history=write?(await db.prepare("SELECT source,at,payload FROM market_revisions WHERE (source,id) IN ("+selected+") ORDER BY at DESC LIMIT 50")
     .bind(records).all<{source:string;at:string;payload:string}>()).results:[];
   const parts=await Promise.all(rows.map(async row=>{
