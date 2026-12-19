@@ -27,7 +27,8 @@ test('public details show full links for official and platform model pages',asyn
   const db=database(),at='2026-12-18T00:00:00Z';
   const key='mistral/mistral-5-flash';
   await persistCatalog(db,'infron',at,[{...offer,key,id:key,url:'https://infron.ai/api/market/all/models?page=1'}]);
-  await persistCatalog(db,'openrouter',at,[{...offer,key,id:'mistralai/mistral-5-flash',url:'https://openrouter.ai/api/v1/models'}]);
+  const openRouterId='mistralai/mistral-5-flash';
+  await persistCatalog(db,'openrouter',at,[{...offer,key:openRouterId,id:openRouterId,url:'https://openrouter.ai/api/v1/models'}]);
   const request=new Request('https://example.org/market?'+new URLSearchParams({model:key}));
   const html=await (await marketPage(request,{SIRAYA_METADATA:db},async()=>({models:[]}))).text();
   for(const url of [
@@ -35,6 +36,7 @@ test('public details show full links for official and platform model pages',asyn
     'https://infron.ai/models/mistral/mistral-5-flash',
     'https://openrouter.ai/mistralai/mistral-5-flash'
   ]) assert.ok(html.includes('href="'+url+'">'+url+'</a>'),url);
+  assert.match(html,/<td>OpenRouter<\/td><td>mistralai\/mistral-5-flash/);
   assert.doesNotMatch(html,/>https:\/\/openrouter\.ai\/api\/v1\/models<\/a>/);
 });
 test('reads same-origin model references in the Google Markdown catalogue',()=>{

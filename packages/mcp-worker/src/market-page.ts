@@ -351,6 +351,9 @@ interface Row {source:string;id:string;model_key:string;payload:string;first_see
 const officialModelPages = new Map([
   ["mistral/mistral-5-flash", "https://docs.mistral.ai/models/mistral-5-flash"],
 ]);
+const openRouterModelKeys = new Map([
+  ["mistral/mistral-5-flash", "mistralai/mistral-5-flash"],
+]);
 
 function modelPageUrl(source: MarketSource, offer: Offer) {
   const url = URL.parse(offer.url);
@@ -369,7 +372,9 @@ const modelPageLink = (url: string) => '<a style="overflow-wrap:anywhere" href="
 async function details(env:MarketEnv,key:string,params:URLSearchParams,write:boolean) {
   const db=env.SIRAYA_METADATA;
   const marketSources=await sourcesFor(db);
-  const rows=(await db.prepare("SELECT * FROM market_offers WHERE model_key=? ORDER BY source").bind(key).all<Row>()).results;
+  const rows=(await db.prepare(
+    "SELECT * FROM market_offers WHERE model_key=? OR (source='openrouter' AND model_key=?) ORDER BY source"
+  ).bind(key,openRouterModelKeys.get(key)??null).all<Row>()).results;
   if(!rows.length)return layout("Model not found",write);
   const count=(k:string,defaultValue:number)=>Math.min(1e9,Math.max(0,Math.floor(Number(params.get(k)??defaultValue)||0)));
   const input=count("input",10000),output=count("output",1000);
