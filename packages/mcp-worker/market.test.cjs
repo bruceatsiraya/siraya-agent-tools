@@ -24,6 +24,37 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('Bedrock keeps prices and verified media metadata when model cards return 403',async t=>{
+  const source=marketSources.find(source=>source.id==='aws');
+  t.mock.method(globalThis,'fetch',async raw=>{
+    const url=new URL(raw);
+    if(url.hostname==='docs.aws.amazon.com')return new Response(null,{status:403});
+    assert.equal(url.hostname,'pricing.us-east-1.amazonaws.com');
+    const regionCode=url.pathname.split('/').at(-2);
+    return Response.json({
+      products:{
+        CANVAS:{sku:'CANVAS',attributes:{model:'Nova Canvas',regionCode}},
+        SONIC:{sku:'SONIC',attributes:{model:'Nova 2.5 Sonic',regionCode}}
+      },
+      terms:{OnDemand:{
+        CANVAS:{term:{effectiveDate:'2026-01-01',priceDimensions:{unit:{unit:'Image',pricePerUnit:{USD:'0.01'}}}}},
+        SONIC:{term:{effectiveDate:'2026-01-01',priceDimensions:{unit:{unit:'Second',pricePerUnit:{USD:'0.02'}}}}}
+      }}
+    });
+  });
+  const {offers}=await collect(source);
+  const canvas=offers.find(row=>row.id==='Nova Canvas');
+  const sonic=offers.find(row=>row.id==='Nova 2.5 Sonic');
+  assert.equal(offers.length,2);
+  assert.equal(canvas.apiId,'amazon.nova-canvas-v1:0');
+  assert.equal(canvas.eol,'2026-09-30');
+  assert.equal(canvas.lifecycle,'Retired');
+  assert.deepEqual(canvas.outputs,['image']);
+  assert.equal(canvas.rate.CANVAS.terms[0].price.USD,'0.01');
+  assert.deepEqual(sonic.inputs,['text','audio']);
+  assert.deepEqual(sonic.outputs,['audio']);
+  assert.equal(sonic.rate.SONIC.terms[0].price.USD,'0.02');
+});
 test('Azure joins documented video and speech IDs to the marketplace catalogue',async t=>{
   const source=marketSources.find(source=>source.id==='azure');
   t.mock.method(globalThis,'fetch',async url=>{

@@ -300,23 +300,28 @@ async function bedrockPriceCatalog(source:MarketSource) {
     }
   }
   const mediaCards = [
-    {name:"nova canvas",slug:"canvas",id:/\bamazon\.nova-canvas-v\d+:\d+\b/,inputs:["text","image"],output:"image"},
-    {name:"nova reel",slug:"reel",id:/\bamazon\.nova-reel-v\d+:\d+\b/,inputs:["text","image"],output:"video"},
-    {name:"nova sonic 2.0",slug:"2-sonic",id:/\bamazon\.nova-2-sonic-v\d+:\d+\b/,inputs:["audio"],output:"audio"},
+    {name:"nova canvas",slug:"canvas",id:/\bamazon\.nova-canvas-v\d+:\d+\b/,verifiedApiId:"amazon.nova-canvas-v1:0",
+      verifiedEol:"2026-09-30",inputs:["text","image"],output:"image"},
+    {name:"nova reel",slug:"reel",id:/\bamazon\.nova-reel-v\d+:\d+\b/,verifiedApiId:"amazon.nova-reel-v1:0",
+      verifiedEol:"2026-09-30",inputs:["text","image"],output:"video"},
+    {name:"nova sonic 2.0",slug:"2-sonic",id:/\bamazon\.nova-2-sonic-v\d+:\d+\b/,verifiedApiId:"amazon.nova-2-sonic-v1:0",
+      inputs:["audio"],output:"audio"},
     {name:"nova 2.5 sonic",slug:"2-5-sonic",id:/\bamazon\.nova-2-5-sonic-v\d+:\d+\b/,inputs:["text","audio"],output:"audio"}
   ];
   await Promise.all(mediaCards.map(async card=>{
-    const doc=await getPage("https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-"+card.slug+".html");
-    const text=visibleText(doc.body);
-    const apiId=text.match(card.id)?.[0];
+    const url="https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-"+card.slug+".html";
+    // Keep the regional price catalog usable when a public model card is blocked or unavailable.
+    const doc=await getPage(url).catch(()=>undefined);
+    const text=doc?visibleText(doc.body):"";
+    const documentedId=text.match(card.id)?.[0];
     const existing=rows.get(card.name);
-    if(!existing&&!apiId)return;
-    const row=existing??offer(source,apiId!,doc.url,card.name);
+    const row=existing??(documentedId?offer(source,documentedId,url,card.name):undefined);
+    if(!row)return;
     row.inputs=card.inputs;
     row.outputs=[card.output];
-    row.apiId=apiId;
-    row.modelUrl=doc.url;
-    row.eol=publishedDate(text.match(/Model EOL date:\s*([A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})/)?.[1]??"");
+    row.apiId=documentedId??card.verifiedApiId;
+    row.modelUrl=doc?.url??url;
+    row.eol=publishedDate(text.match(/Model EOL date:\s*([A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})/)?.[1]??"")??card.verifiedEol;
     if(row.eol&&Date.parse(row.eol)<=Date.now())row.lifecycle="Retired";
     rows.set(card.name,row);
   }));
