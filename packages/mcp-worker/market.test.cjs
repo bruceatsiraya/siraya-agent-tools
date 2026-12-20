@@ -24,6 +24,23 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('Azure joins documented video and speech IDs to the marketplace catalogue',async t=>{
+  const source=marketSources.find(source=>source.id==='azure');
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,source.page);
+    return new Response('<p>GPT-image-2. Sora-2 is in preview.</p><table><tr><td><code>sora-2</code></td></tr>'+
+      '<tr><td><code>tts</code></td></tr><tr><td><code>whisper</code></td></tr></table>');
+  });
+  const {offers}=await collect(source);
+  const byId=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
+  assert.equal(fetch.mock.callCount(),1);
+  assert.equal(byId.get('sora-2').key,'openai/sora-2');
+  assert.deepEqual(byId.get('sora-2').outputs,['video']);
+  assert.deepEqual(byId.get('gpt-image-2').outputs,['image']);
+  assert.deepEqual(byId.get('tts').outputs,['audio']);
+  assert.deepEqual(byId.get('whisper').inputs,['audio']);
+  assert.deepEqual(byId.get('whisper').outputs,['text']);
+});
 test('OpenRouter scans all modalities and deduplicates specialized catalogues',async t=>{
   const source=marketSources.find(source=>source.id==='openrouter');
   const muse='meta/muse-video-2';

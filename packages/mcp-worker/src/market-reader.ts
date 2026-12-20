@@ -56,9 +56,9 @@ export function knownOutput(key:string):string|undefined {
   const id=key.split("/").at(-1)!.toLowerCase();
   if(/text-embedding|(?:^|-)embedding(?:-|$)/.test(id))return "embedding";
   if(/moderation/.test(id))return "classification";
-  if(/^(?:(?:dola-|dreamina-)?seed(?:ream|edit)|cogview|glm-image|chatgpt-image|image-\d)/.test(id))return "image";
-  if(/^(?:(?:dola-|dreamina-)?seedance|cogvideox|video-\d)|^wan[\d.]+-.*video/.test(id))return "video";
-  if(/^(?:music-\d|speech-\d|tts-|cosyvoice-)|(?:^|-)tts(?:-|$)/.test(id))return "audio";
+  if(/^(?:(?:dola-|dreamina-)?seed(?:ream|edit)|cogview|glm-image|chatgpt-image|mai-image|hy-image|imagen-|image-\d|wanx?[\d.]+-(?:image|[ti]2i))/.test(id))return "image";
+  if(/^(?:(?:dola-|dreamina-)?seedance|cogvideox|video-\d|veo-|sora-|hy-video-|yt-video-|happyhorse-|wanx?[\d.]+-(?:video|[tirk]f?2v|vace))/.test(id))return "video";
+  if(/^(?:music-\d|speech-\d|tts(?:-|$)|cosyvoice-|lyria-|(?:dola-)?seed-audio-)|(?:^|-)tts(?:-|$)/.test(id))return "audio";
   if(/^(?:whisper-|paraformer-)|(?:^|-)(?:asr|transcribe)(?:-|$)/.test(id))return "text";
 }
 export function identity(id: string, owner?: string) {
@@ -71,7 +71,8 @@ export function identity(id: string, owner?: string) {
 function offer(source: MarketSource, id: string, url: string, evidence: string): Offer {
   const slug = id.split("/").at(-1)!;
   const model = inferCapabilities({ id: slug });
-  const owner = ({ zai: "z-ai", xai: "x-ai", alibaba: "qwen", moonshot: "moonshotai" } as Record<string,string>)[source.id] ??
+  const owner = (source.id==="azure" && /^(?:sora-|whisper-|tts(?:-|$))/i.test(id) ? "openai" : undefined) ??
+    ({ zai: "z-ai", xai: "x-ai", alibaba: "qwen", moonshot: "moonshotai" } as Record<string,string>)[source.id] ??
     (source.aggregator || ["openrouter","infron","aws","azure"].includes(source.id) ? undefined : source.id);
   return { id, key: source.aggregator&&!id.includes("/")?source.id+"/"+id.toLowerCase():identity(id,owner), family: model.family, inputs: model.inputModalities,
     outputs: model.outputModalities, url, evidence };
@@ -298,6 +299,31 @@ async function bedrockPriceCatalog(source:MarketSource) {
       if(!found)throw Error("Empty AWS price catalogue for "+service+" / "+region);
     }
   }
+  const mediaCards = [
+    {name:"nova canvas",slug:"canvas",id:/\bamazon\.nova-canvas-v\d+:\d+\b/,inputs:["text","image"],output:"image"},
+    {name:"nova reel",slug:"reel",id:/\bamazon\.nova-reel-v\d+:\d+\b/,inputs:["text","image"],output:"video"},
+    {name:"nova sonic 2.0",slug:"2-sonic",id:/\bamazon\.nova-2-sonic-v\d+:\d+\b/,inputs:["audio"],output:"audio"},
+    {name:"nova 2.5 sonic",slug:"2-5-sonic",id:/\bamazon\.nova-2-5-sonic-v\d+:\d+\b/,inputs:["text","audio"],output:"audio"}
+  ];
+  await Promise.all(mediaCards.map(async card=>{
+    const doc=await getPage("https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-"+card.slug+".html");
+    const text=visibleText(doc.body);
+    const apiId=text.match(card.id)?.[0];
+    const existing=rows.get(card.name);
+    if(!existing&&!apiId)return;
+    const row=existing??offer(source,apiId!,doc.url,card.name);
+    row.inputs=card.inputs;
+    row.outputs=[card.output];
+    row.apiId=apiId;
+    row.modelUrl=doc.url;
+    row.eol=publishedDate(text.match(/Model EOL date:\s*([A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})/)?.[1]??"");
+    if(row.eol&&Date.parse(row.eol)<=Date.now())row.lifecycle="Retired";
+    rows.set(card.name,row);
+  }));
+  const sonic=rows.get("nova sonic");
+  if(sonic){sonic.inputs=["audio"];sonic.outputs=["audio"];}
+  const stability=rows.get("stability ai image services");
+  if(stability)stability.outputs=["image"];
   return [...rows.values()];
 }
 function publishedDate(value:string){
@@ -368,7 +394,7 @@ async function cloudVendorCatalogue(source:MarketSource){
   const page=await getPage(alibaba?source.pricing:source.page);
   const rows=new Map<string,Offer>();
   const supported=(id:string)=>alibaba
-    ? /^(?:qwen|qwq|qvq|wan|cosyvoice|paraformer|sambert|fun-|gte-|text-embedding-|multimodal-embedding-|qwen-image|z-image)[a-z0-9._-]*$/i.test(id)
+    ? /^(?:qwen|qwq|qvq|wan|happyhorse-|cosyvoice|paraformer|sambert|fun-|gte-|text-embedding-|multimodal-embedding-|qwen-image|z-image)[a-z0-9._-]*$/i.test(id)
     : /^(?:hy\d|hy-|hunyuan)[a-z0-9._-]*$/i.test(id);
   const firstToken=(cell:string)=>cell?.match(/^[a-z][a-z0-9._-]*(?=\s|$)/i)?.[0];
   for(const [header,...body] of documentedTables(page.body)){
@@ -470,7 +496,6 @@ export async function collect(source: MarketSource) {
     offers = source.catalogueFormat==="json"?readAggregatorCatalogue(source,page.body,page.url):
       source.catalogueFormat==="document"?readDocumentCatalogue(source,page.body,page.url):readPage(source,page.body,page.url);
   }
-  if (!offers.length) throw Error("No model entries found");
   const vendorDocs:Record<string,string[]> = {
     deepseek:["https://api-docs.deepseek.com/updates/"],
     moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
@@ -524,25 +549,67 @@ export async function collect(source: MarketSource) {
     }
     offers=[...merged.values()].filter(row=>!/^music-\d[\d.]*-[a-z]+-[a-z]+/i.test(row.id));
   }
-  const additionalCatalogues:Record<string,{url:string;ids:RegExp}[]> = {
+  const additionalCatalogues:Record<string,{url:string;ids:RegExp;format?:"code"|"modelark"|"resource-id";inputs?:string[];outputs?:string[]}[]> = {
+    azure:[
+      {url:source.page,ids:/^sora-\d[\w.-]*$/i,format:"code",outputs:["video"]},
+      {url:source.page,ids:/^tts(?:-hd)?$/i,format:"code",inputs:["text"],outputs:["audio"]},
+      {url:source.page,ids:/^whisper(?:-\d+)?$/i,format:"code",inputs:["audio"],outputs:["text"]}
+    ],
+    google:[
+      {url:"https://docs.cloud.google.com/gemini/platform/models/consumption-options/provisioned-throughput/supported-models?hl=en",
+        ids:/^veo-\d[\w.-]*-generate-\d+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
+      {url:"https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-2-flash?hl=en",
+        ids:/^gemini-omni-\d[\w.-]*-flash$/i,format:"code",inputs:["text","image","video"],outputs:["text","video"]},
+      {url:"https://docs.cloud.google.com/gemini/platform/models/lyria/lyria-002?hl=en",
+        ids:/^lyria-\d+$/i,format:"code",inputs:["text"],outputs:["audio"]}
+    ],
+    tencent:[
+      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^(?:hy|yt)-video-[\w.-]+$/i,format:"code",outputs:["video"]},
+      {url:"https://cloud.tencent.com/document/product/1823/135745",ids:/^hy-image-v[\d.]+(?:-preview)?$/i,format:"code",inputs:["text","image"],outputs:["image"]},
+      {url:"https://cloud.tencent.com/document/product/1823/141837",ids:/^hy-asr-[\d.]+(?:-preview)?$/i,format:"code",inputs:["audio","video"],outputs:["text"]}
+    ],
+    zai:[
+      {url:"https://docs.z.ai/api-reference/audio/audio-transcriptions.md",ids:/\bglm-asr-\d[\w.-]*/gi,inputs:["audio"],outputs:["text"]}
+    ],
+    alibaba:[
+      {url:"https://docs.modelstudio.console.alibabacloud.com/en/model-studio/newly-released-models",
+        ids:/\bhappyhorse-\d+(?:\.\d+)+-(?:t2v|i2v|r2v|video-edit)\b/gi,outputs:["video"]}
+    ],
     xai:[
       {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
       {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
     ],
     byteplus:[
-      {url:source.pricing,ids:/^(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)$/gim}
+      {url:source.pricing,ids:/^(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)$/gim,format:"modelark"},
+      {url:source.page,ids:/^(?:dola-)?seed-audio-[\w.-]+-\d{6}$/gim,format:"modelark",outputs:["audio"]},
+      {url:"https://docs.byteplus.com/en/docs/byteplus-rtc/configure-tts",
+        ids:/\b(?:seed-tts-\d+(?:\.\d+)+|volc\.service_type\.1000009)\b/gi,format:"resource-id",inputs:["text"],outputs:["audio"]},
+      {url:"https://docs.byteplus.com/en/docs/byteplusvoice/asraudiofile",
+        ids:/\bvolc\.(?:bigasr|seedasr)\.auc\b/gi,format:"resource-id",inputs:["audio"],outputs:["text"]}
     ]
   };
   if(additionalCatalogues[source.id]){
     const merged=new Map(offers.map(row=>[row.key,row]));
+    const docs=new Map<string,{url:string;body:string}>();
+    if(page)docs.set(source.page,page);
     for(const extra of additionalCatalogues[source.id]){
-      const doc=await getPage(extra.url);
+      const doc=docs.get(extra.url)??await getPage(extra.url);
+      docs.set(extra.url,doc);
       // ModelArk serializes its pricing table cells in the public page document.
-      const content=source.id==="byteplus"
+      const content=extra.format==="modelark"
         ? Array.from(doc.body.matchAll(/\\"insert\\":\\"([a-z0-9.-]+)(?:\\\\n)?\\"/gi),match=>match[1]).join("\n")
         : doc.body;
-      for(const row of readPage({...source,links:undefined,pattern:extra.ids},content,doc.url)){
-        if(!merged.has(row.key))merged.set(row.key,row);
+      const ids=extra.format==="code"
+        ? Array.from(content.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/gi),m=>visibleText(m[1])).filter(id=>extra.ids.test(id))
+        : extra.format==="resource-id" ? content.match(extra.ids)??[] : undefined;
+      const entries=ids ? [...new Set(ids)].map(id=>offer(source,id,doc.url,id))
+        : readPage({...source,links:undefined,pattern:extra.ids},content,doc.url);
+      for(const entry of entries){
+        const row=merged.get(entry.key)??entry;
+        if(extra.inputs)row.inputs=extra.inputs;
+        if(extra.outputs)row.outputs=extra.outputs;
+        if(extra.format==="resource-id")row.idType="API resource ID";
+        merged.set(entry.key,row);
       }
     }
     offers=[...merged.values()];
@@ -554,6 +621,7 @@ export async function collect(source: MarketSource) {
       if(/^grok-embedding-/.test(row.id.toLowerCase()))row.outputs=["embedding"];
     }
   }
+  if (!offers.length) throw Error("No model entries found");
   const supplement:Record<string,string>={google:"https://aistudio.google.com/docs/deprecations.md",openai:"https://developers.openai.com/api/docs/deprecations",byteplus:"https://docs.byteplus.com/en/docs/modelark/lts-mechanism"};
   if(supplement[source.id])offers=applyLifecycle(source,offers,await getPage(supplement[source.id]));
   if(source.id==="anthropic"){
