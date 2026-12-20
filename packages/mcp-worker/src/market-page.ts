@@ -1,7 +1,7 @@
 import type { SirayaRegistry } from "@siraya/agent";
 import { authenticateAdmin, type AuthEnv } from "./auth.js";
 import { siteSidebar, siteStyles } from "./site-shell.js";
-import { identity, knownOutput, modelFamily, type Offer } from "./market-reader.js";
+import { identity, knownOutput, modelCatalogueUrls, modelFamily, type Offer } from "./market-reader.js";
 import { sourcesFor, discover, isKlingRequest, sourceAcceptsScan } from "./market-discovery.js";
 import { marketClassificationProgress, queueMarketClassification, runMarketClassificationBatch } from "./market-classification-backfill.js";
 import { isAggregatorSource, type MarketSource } from "./market-sources.js";
@@ -151,14 +151,18 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
   const docs=(await db.prepare("SELECT * FROM (SELECT *,row_number() OVER(PARTITION BY source,kind ORDER BY at DESC) n FROM market_documents) WHERE n<=2").all<Doc>()).results;
   const requests=(await db.prepare("SELECT name,requested,detail,json_extract(definition,'$.id') AS source FROM market_source_requests ORDER BY requested DESC").all<{name:string;requested:string;detail:string;source:string|null}>()).results;
   const disabled=new Set(marketSources.filter(source=>source.disabled).map(source=>source.id));
-  const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>isAggregatorSource(s)===isAggregator).map(s=>{
+  const sourceTable=(isAggregator:boolean)=>table(["Source","Catalogue, pricing and API","Model scan URLs","Latest scan (UTC)","Recent snapshots","Actions"],marketSources.filter(s=>isAggregatorSource(s)===isAggregator).map(s=>{
     const runsFor=runs.filter(r=>r.source===s.id);
     const hidden='<input type="hidden" name="source" value="'+esc(s.id)+'">';
     const actions=s.disabled?form("enable",hidden,"Enable"):form("scan",hidden,"Rescan")+form("disable",hidden,"Disable");
     const move=s.removable&&isAggregator?form("move-to-original",hidden,"Move to Original providers"):"";
     const remove=s.removable?'<details><summary>Delete</summary><p>Delete this source, its discovery requests, and its scan history?</p>'+
       form("delete",hidden,"Delete source")+'</details>':"";
+    const [primaryUrl="",...otherUrls]=modelCatalogueUrls(s);
+    const extraUrls=otherUrls.length?'<details><summary>More scan URLs ('+otherUrls.length+')</summary>'+
+      otherUrls.map(url=>'<div><code>'+link(url,url)+'</code></div>').join('')+'</details>':"";
     return [esc(s.name)+(s.disabled?'<br><span class="muted">Disabled</span>':""),[link(s.page,"Catalogue"),link(s.pricing,"Pricing"),link(s.docs,"API documentation"),s.api?'<code>'+esc(s.api)+'</code>':'Public web'].join('<br>'),
+      '<code>'+link(primaryUrl,primaryUrl)+'</code>'+extraUrls,
       runsFor.map(r=>esc([r.kind,r.status,r.kind==="catalog"?r.count+" records":"",r.at,r.detail].filter(Boolean).join(" · "))).join('<br>')||"Awaiting first scan",
       docs.filter(d=>d.source===s.id).map(d=>link(parameter("snapshot",d.digest),d.kind+" · "+d.at)).join("<br>"),
       write?actions+move+remove:""];
@@ -177,7 +181,7 @@ async function sourcesPage(env:MarketEnv,write:boolean) {
             const result=await fetch(form.getAttribute('action'),{method:'POST',body:data,headers:{Accept:'application/json'}});
             const snapshot=await result.json();
             if(!result.ok||!snapshot.ok)failed.push(data.get('source'));
-            form.closest('tr').cells[2].textContent=snapshot.summary;
+            form.closest('tr').cells[3].textContent=snapshot.summary;
           }catch{failed.push(data.get('source'));}
         }
         status.textContent=(forms.length-failed.length)+' of '+forms.length+' sources completed'+(failed.length?' · Review '+failed.join(', '):'');

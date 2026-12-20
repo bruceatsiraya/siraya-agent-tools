@@ -135,12 +135,13 @@ function modalities(value: unknown) {
     .map(item => typeof item === "string" ? item : item?.type)
     .filter((item): item is string => typeof item === "string" && item.length > 0) : [];
 }
+const infronPageUrl=(api:string,page:number)=>api+"?page="+page+"&page_size=100";
 async function catalogApi(source: MarketSource, api = source.api!) {
   const infron = source.id === "infron";
   const rows = new Map<string,Offer>();
   let received = 0;
   for (let page=1;page<=30;page++) {
-    const url = api + (infron ? "?page="+page+"&page_size=100" : "");
+    const url = infron ? infronPageUrl(api,page) : api;
     const payload = await (await request(url)).json() as {data: Record<string,unknown>[]; total?:number};
     if (!Array.isArray(payload.data)) throw Error("Unexpected catalog format");
     for (const item of payload.data) {
@@ -168,8 +169,9 @@ async function catalogApi(source: MarketSource, api = source.api!) {
   }
   throw Error("Incomplete catalog pagination");
 }
+const openRouterApiUrls=(source:MarketSource)=>[source.api!, ...source.supplementalApis ?? []];
 async function openRouterCatalog(source: MarketSource) {
-  const apis = [source.api!, ...source.supplementalApis ?? []];
+  const apis = openRouterApiUrls(source);
   const catalogs = await Promise.all(apis.map(async api => {
     const offers = await catalogApi(source, api);
     if (!offers.length) throw Error("Empty catalog: " + api);
@@ -277,39 +279,42 @@ function dateOnly(value:unknown) {
 }
 interface PriceProduct {sku:string;attributes:{model?:string;regionCode?:string;provider?:string;usagetype?:string}}
 interface PriceTerm {effectiveDate:string;priceDimensions:Record<string,{unit:string;pricePerUnit:Record<string,string>;description:string}>}
+const bedrockPriceCatalogues=["us-east-1","us-west-2","ap-southeast-1"].flatMap(region =>
+  ["AmazonBedrock","AmazonBedrockFoundationModels"].map(service=>({
+    region,service,url:"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"+service+"/current/"+region+"/index.json"
+  })));
+const bedrockMediaCards = [
+  {name:"nova canvas",slug:"canvas",id:/\bamazon\.nova-canvas-v\d+:\d+\b/,verifiedApiId:"amazon.nova-canvas-v1:0",
+    verifiedEol:"2026-09-30",inputs:["text","image"],output:"image"},
+  {name:"nova reel",slug:"reel",id:/\bamazon\.nova-reel-v\d+:\d+\b/,verifiedApiId:"amazon.nova-reel-v1:0",
+    verifiedEol:"2026-09-30",inputs:["text","image"],output:"video"},
+  {name:"nova sonic 2.0",slug:"2-sonic",id:/\bamazon\.nova-2-sonic-v\d+:\d+\b/,verifiedApiId:"amazon.nova-2-sonic-v1:0",
+    inputs:["audio"],output:"audio"},
+  {name:"nova 2.5 sonic",slug:"2-5-sonic",id:/\bamazon\.nova-2-5-sonic-v\d+:\d+\b/,inputs:["text","audio"],output:"audio"}
+];
+
+const bedrockMediaCardUrl=(slug:string)=>"https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-"+slug+".html";
 async function bedrockPriceCatalog(source:MarketSource) {
   const rows=new Map<string,Offer>();
-  for(const region of ["us-east-1","us-west-2","ap-southeast-1"]) {
-    for(const service of ["AmazonBedrock","AmazonBedrockFoundationModels"]) {
-      const url="https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/"+service+"/current/"+region+"/index.json";
-      const data=await (await request(url)).json() as {products:Record<string,PriceProduct>;terms:{OnDemand:Record<string,Record<string,PriceTerm>>}};
-      let found=0;
-      for(const p of Object.values(data.products)){
-        const name=p.attributes.model?.trim();
-        if(!name || p.attributes.regionCode!==region)continue;
-        const terms=Object.values(data.terms.OnDemand[p.sku]??{});
-        if(!terms.length)continue;
-        found++;
-        const id=name.toLowerCase(), row=rows.get(id)??offer(source,name,url,"AWS Price List · "+name);
-        row.key="aws/"+id;
-        row.rate??={};
-        row.rate[p.sku]={region,source:url,usage:p.attributes.usagetype,terms:terms.flatMap(t=>Object.values(t.priceDimensions).map(d=>({date:t.effectiveDate,unit:d.unit,price:d.pricePerUnit,description:d.description})))};
-        rows.set(id,row);
-      }
-      if(!found)throw Error("Empty AWS price catalogue for "+service+" / "+region);
+  for(const {region,service,url} of bedrockPriceCatalogues) {
+    const data=await (await request(url)).json() as {products:Record<string,PriceProduct>;terms:{OnDemand:Record<string,Record<string,PriceTerm>>}};
+    let found=0;
+    for(const p of Object.values(data.products)){
+      const name=p.attributes.model?.trim();
+      if(!name || p.attributes.regionCode!==region)continue;
+      const terms=Object.values(data.terms.OnDemand[p.sku]??{});
+      if(!terms.length)continue;
+      found++;
+      const id=name.toLowerCase(), row=rows.get(id)??offer(source,name,url,"AWS Price List · "+name);
+      row.key="aws/"+id;
+      row.rate??={};
+      row.rate[p.sku]={region,source:url,usage:p.attributes.usagetype,terms:terms.flatMap(t=>Object.values(t.priceDimensions).map(d=>({date:t.effectiveDate,unit:d.unit,price:d.pricePerUnit,description:d.description})))};
+      rows.set(id,row);
     }
+    if(!found)throw Error("Empty AWS price catalogue for "+service+" / "+region);
   }
-  const mediaCards = [
-    {name:"nova canvas",slug:"canvas",id:/\bamazon\.nova-canvas-v\d+:\d+\b/,verifiedApiId:"amazon.nova-canvas-v1:0",
-      verifiedEol:"2026-09-30",inputs:["text","image"],output:"image"},
-    {name:"nova reel",slug:"reel",id:/\bamazon\.nova-reel-v\d+:\d+\b/,verifiedApiId:"amazon.nova-reel-v1:0",
-      verifiedEol:"2026-09-30",inputs:["text","image"],output:"video"},
-    {name:"nova sonic 2.0",slug:"2-sonic",id:/\bamazon\.nova-2-sonic-v\d+:\d+\b/,verifiedApiId:"amazon.nova-2-sonic-v1:0",
-      inputs:["audio"],output:"audio"},
-    {name:"nova 2.5 sonic",slug:"2-5-sonic",id:/\bamazon\.nova-2-5-sonic-v\d+:\d+\b/,inputs:["text","audio"],output:"audio"}
-  ];
-  await Promise.all(mediaCards.map(async card=>{
-    const url="https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-"+card.slug+".html";
+  await Promise.all(bedrockMediaCards.map(async card=>{
+    const url=bedrockMediaCardUrl(card.slug);
     // Keep the regional price catalog usable when a public model card is blocked or unavailable.
     const doc=await getPage(url).catch(()=>undefined);
     const text=doc?visibleText(doc.body):"";
@@ -396,7 +401,7 @@ export function documentedTables(html:string){
 }
 async function cloudVendorCatalogue(source:MarketSource){
   const alibaba=source.id==="alibaba";
-  const page=await getPage(alibaba?source.pricing:source.page);
+  const page=await getPage(cloudCatalogueUrl(source));
   const rows=new Map<string,Offer>();
   const supported=(id:string)=>alibaba
     ? /^(?:qwen|qwq|qvq|wan|happyhorse-|cosyvoice|paraformer|sambert|fun-|gte-|text-embedding-|multimodal-embedding-|qwen-image|z-image)[a-z0-9._-]*$/i.test(id)
@@ -419,7 +424,7 @@ async function cloudVendorCatalogue(source:MarketSource){
     }
   }
   if(!rows.size)throw Error("No models read from official API ID columns");
-  const notice=await getPage(alibaba?"https://www.alibabacloud.com/help/en/model-studio/model-depreciation":"https://cloud.tencent.com/announce/detail/2602");
+  const notice=await getPage(cloudNoticeUrl(source));
   const tencentDate=visibleText(notice.body).match(/下线时间[：:]\s*北京时间\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
   for(const [header,...body] of documentedTables(notice.body)){
     if(!header||!(alibaba?header[0]==="Date"&&header[1]==="Model IDs":/下线模型\s*model/.test(header[0])))continue;
@@ -449,6 +454,78 @@ async function cloudVendorCatalogue(source:MarketSource){
   }
   return {offers:[...rows.values()],page};
 }
+const vendorDocs:Record<string,string[]> = {
+    deepseek:["https://api-docs.deepseek.com/updates/"],
+    moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
+    minimax:["https://platform.minimax.io/docs/faq/models.md"],
+    zai:["https://docs.z.ai/api-reference/image/generate-image.md","https://docs.z.ai/api-reference/video/generate-video.md"],
+  };
+
+const modelArkIds=/\b(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)\b/gi;
+function additionalCataloguesFor(source:MarketSource):Record<string,{url:string;ids:RegExp;format?:"code"|"modelark"|"resource-id";verifiedIds?:readonly string[];inputs?:string[];outputs?:string[]}[]> {
+  return {
+    azure:[
+      {url:source.page,ids:/^sora-\d[\w.-]*$/i,format:"code",outputs:["video"]},
+      {url:source.page,ids:/^tts(?:-hd)?$/i,format:"code",inputs:["text"],outputs:["audio"]},
+      {url:source.page,ids:/^whisper(?:-\d+)?$/i,format:"code",inputs:["audio"],outputs:["text"]}
+    ],
+    google:[
+      {url:"https://docs.cloud.google.com/gemini/platform/models/consumption-options/provisioned-throughput/supported-models?hl=en",
+        ids:/^veo-\d[\w.-]*-generate-\d+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
+      {url:"https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-2-flash?hl=en",
+        ids:/^gemini-omni-\d[\w.-]*-flash$/i,format:"code",inputs:["text","image","video"],outputs:["text","video"]},
+      {url:"https://docs.cloud.google.com/gemini/platform/models/lyria/lyria-002?hl=en",
+        ids:/^lyria-\d+$/i,format:"code",inputs:["text"],outputs:["audio"]}
+    ],
+    tencent:[
+      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^hy-video-[\w.-]+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
+      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^yt-video-humanactor$/i,format:"code",inputs:["text","image","audio"],outputs:["video"]},
+      {url:"https://cloud.tencent.com/document/product/1823/135745",ids:/^hy-image-v[\d.]+(?:-preview)?$/i,format:"code",inputs:["text","image"],outputs:["image"]},
+      {url:"https://cloud.tencent.com/document/product/1823/141837",ids:/^hy-asr-[\d.]+(?:-preview)?$/i,format:"code",inputs:["audio","video"],outputs:["text"]}
+    ],
+    zai:[
+      {url:"https://docs.z.ai/api-reference/audio/audio-transcriptions.md",ids:/\bglm-asr-\d[\w.-]*/gi,inputs:["audio"],outputs:["text"]}
+    ],
+    alibaba:[
+      {url:"https://docs.modelstudio.console.alibabacloud.com/en/model-studio/newly-released-models",
+        ids:/\bhappyhorse-\d+(?:\.\d+)+-(?:t2v|i2v|r2v|video-edit)\b/gi,outputs:["video"]}
+    ],
+    xai:[
+      {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
+      {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
+    ],
+    byteplus:[
+      {url:source.page,ids:modelArkIds,format:"modelark"},
+      {url:source.pricing,ids:modelArkIds,format:"modelark"},
+      {url:"https://docs.byteplus.com/en/docs/byteplusvoice/unidirectional_tts_http",
+        ids:/\b(?:seed-tts-\d+(?:\.\d+)+|volc\.service_type\.1000009)\b/gi,format:"resource-id",
+        verifiedIds:["seed-tts-1.0","seed-tts-2.0","volc.service_type.1000009"],inputs:["text"],outputs:["audio"]},
+      {url:"https://docs.byteplus.com/en/docs/byteplusvoice/asraudiofile",
+        ids:/\bvolc\.(?:bigasr|seedasr)\.auc\b/gi,format:"resource-id",
+        verifiedIds:["volc.bigasr.auc","volc.seedasr.auc"],inputs:["audio"],outputs:["text"]}
+    ]
+  };
+}
+
+const googleFallbackCatalogue="https://aistudio.google.com/llms.txt";
+const modelArkFallbackCatalogue="https://docs.byteplus.com/zh-CN/docs/modelark/model-list?redirect=1";
+const cloudCatalogueUrl=(source:MarketSource)=>source.id==="alibaba"?source.pricing:source.page;
+const cloudNoticeUrl=(source:MarketSource)=>source.id==="alibaba"
+  ?"https://www.alibabacloud.com/help/en/model-studio/model-depreciation":"https://cloud.tencent.com/announce/detail/2602";
+
+export function modelCatalogueUrls(source:MarketSource):string[] {
+  const urls = source.id==="aws" ? bedrockPriceCatalogues.map(entry=>entry.url)
+    : source.id==="openrouter" ? openRouterApiUrls(source)
+    : source.id==="infron" ? [infronPageUrl(source.api!,1)]
+    : [cloudCatalogueUrl(source)];
+  if(source.id==="aws")urls.push(...bedrockMediaCards.map(card=>bedrockMediaCardUrl(card.slug)));
+  if(source.id==="google")urls.push(googleFallbackCatalogue);
+  if(source.id==="byteplus")urls.push(modelArkFallbackCatalogue);
+  if(source.id==="alibaba"||source.id==="tencent")urls.push(cloudNoticeUrl(source));
+  urls.push(...(vendorDocs[source.id]??[]), ...(additionalCataloguesFor(source)[source.id]??[]).map(entry=>entry.url));
+  return [...new Set(urls)];
+}
+
 export async function collect(source: MarketSource) {
   const api = source.id==="openrouter" || source.id==="infron";
   let offers: Offer[], page: Awaited<ReturnType<typeof getPage>> | undefined;
@@ -490,7 +567,7 @@ export async function collect(source: MarketSource) {
   else if (api) offers = await catalogApi(source);
   else if(source.id==="google") {
     offers=[];
-    for(const url of [source.page,"https://aistudio.google.com/llms.txt"]) {
+    for(const url of [source.page,googleFallbackCatalogue]) {
       page=await getPage(url).catch(()=>undefined);
       if(page) offers=readPage(source,page.body,page.url);
       if(offers.length)break;
@@ -501,12 +578,6 @@ export async function collect(source: MarketSource) {
     offers = source.catalogueFormat==="json"?readAggregatorCatalogue(source,page.body,page.url):
       source.catalogueFormat==="document"?readDocumentCatalogue(source,page.body,page.url):readPage(source,page.body,page.url);
   }
-  const vendorDocs:Record<string,string[]> = {
-    deepseek:["https://api-docs.deepseek.com/updates/"],
-    moonshot:["https://platform.kimi.ai/docs/models.md","https://platform.kimi.ai/blog/posts/changelog"],
-    minimax:["https://platform.minimax.io/docs/faq/models.md"],
-    zai:["https://docs.z.ai/api-reference/image/generate-image.md","https://docs.z.ai/api-reference/video/generate-video.md"],
-  };
   if(vendorDocs[source.id]){
     const merged=new Map(offers.map(row=>[row.id.toLowerCase(),row]));
     for(const url of vendorDocs[source.id]){
@@ -554,49 +625,7 @@ export async function collect(source: MarketSource) {
     }
     offers=[...merged.values()].filter(row=>!/^music-\d[\d.]*-[a-z]+-[a-z]+/i.test(row.id));
   }
-  const modelArkIds=/\b(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)\b/gi;
-  const additionalCatalogues:Record<string,{url:string;ids:RegExp;format?:"code"|"modelark"|"resource-id";verifiedIds?:readonly string[];inputs?:string[];outputs?:string[]}[]> = {
-    azure:[
-      {url:source.page,ids:/^sora-\d[\w.-]*$/i,format:"code",outputs:["video"]},
-      {url:source.page,ids:/^tts(?:-hd)?$/i,format:"code",inputs:["text"],outputs:["audio"]},
-      {url:source.page,ids:/^whisper(?:-\d+)?$/i,format:"code",inputs:["audio"],outputs:["text"]}
-    ],
-    google:[
-      {url:"https://docs.cloud.google.com/gemini/platform/models/consumption-options/provisioned-throughput/supported-models?hl=en",
-        ids:/^veo-\d[\w.-]*-generate-\d+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
-      {url:"https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-2-flash?hl=en",
-        ids:/^gemini-omni-\d[\w.-]*-flash$/i,format:"code",inputs:["text","image","video"],outputs:["text","video"]},
-      {url:"https://docs.cloud.google.com/gemini/platform/models/lyria/lyria-002?hl=en",
-        ids:/^lyria-\d+$/i,format:"code",inputs:["text"],outputs:["audio"]}
-    ],
-    tencent:[
-      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^hy-video-[\w.-]+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
-      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^yt-video-humanactor$/i,format:"code",inputs:["text","image","audio"],outputs:["video"]},
-      {url:"https://cloud.tencent.com/document/product/1823/135745",ids:/^hy-image-v[\d.]+(?:-preview)?$/i,format:"code",inputs:["text","image"],outputs:["image"]},
-      {url:"https://cloud.tencent.com/document/product/1823/141837",ids:/^hy-asr-[\d.]+(?:-preview)?$/i,format:"code",inputs:["audio","video"],outputs:["text"]}
-    ],
-    zai:[
-      {url:"https://docs.z.ai/api-reference/audio/audio-transcriptions.md",ids:/\bglm-asr-\d[\w.-]*/gi,inputs:["audio"],outputs:["text"]}
-    ],
-    alibaba:[
-      {url:"https://docs.modelstudio.console.alibabacloud.com/en/model-studio/newly-released-models",
-        ids:/\bhappyhorse-\d+(?:\.\d+)+-(?:t2v|i2v|r2v|video-edit)\b/gi,outputs:["video"]}
-    ],
-    xai:[
-      {url:source.pricing,ids:/\bgrok-(?:\d[\w.-]*|imagine-[\w.-]+|voice-[\w.-]+|embedding-[\w.-]+)/gi},
-      {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
-    ],
-    byteplus:[
-      {url:source.page,ids:modelArkIds,format:"modelark"},
-      {url:source.pricing,ids:modelArkIds,format:"modelark"},
-      {url:"https://docs.byteplus.com/en/docs/byteplusvoice/unidirectional_tts_http",
-        ids:/\b(?:seed-tts-\d+(?:\.\d+)+|volc\.service_type\.1000009)\b/gi,format:"resource-id",
-        verifiedIds:["seed-tts-1.0","seed-tts-2.0","volc.service_type.1000009"],inputs:["text"],outputs:["audio"]},
-      {url:"https://docs.byteplus.com/en/docs/byteplusvoice/asraudiofile",
-        ids:/\bvolc\.(?:bigasr|seedasr)\.auc\b/gi,format:"resource-id",
-        verifiedIds:["volc.bigasr.auc","volc.seedasr.auc"],inputs:["audio"],outputs:["text"]}
-    ]
-  };
+  const additionalCatalogues=additionalCataloguesFor(source);
   if(additionalCatalogues[source.id]){
     const merged=new Map(offers.map(row=>[row.key,row]));
     const docs=new Map<string,{url:string;body:string}>();
@@ -607,7 +636,7 @@ export async function collect(source: MarketSource) {
         return {url:extra.url,body:""};
       });
       if(extra.format==="modelark"&&extra.url===source.page&&!doc.body.match(extra.ids)){
-        doc=await getPage("https://docs.byteplus.com/zh-CN/docs/modelark/model-list?redirect=1");
+        doc=await getPage(modelArkFallbackCatalogue);
       }
       docs.set(extra.url,doc);
       // ModelArk serves model IDs inside serialized tables as well as rendered markup.

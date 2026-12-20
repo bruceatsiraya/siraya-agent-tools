@@ -344,6 +344,12 @@ test('source controls disable all aliases, preserve history, and delete discover
     method:'POST',headers,body:new URLSearchParams({action,source})
   }),env,registry);
 
+  const sources=await page();
+  assert.ok(sources.includes('>Model scan URLs</th>'));
+  assert.ok(sources.includes('<code><a href="https://platform.claude.com/docs/en/about-claude/model-deprecations">https://platform.claude.com/docs/en/about-claude/model-deprecations</a></code>'));
+  assert.ok(sources.includes('<code><a href="https://platform.minimax.io/docs/faq/models.md">https://platform.minimax.io/docs/faq/models.md</a></code>'));
+  assert.ok(sources.includes('<code><a href="https://openrouter.ai/api/v1/videos/models">https://openrouter.ai/api/v1/videos/models</a></code>'));
+
   assert.match(await page(),/<button>Disable<\/button>/);
   assert.equal((await action('disable')).status,303);
   const disabled=await page();
