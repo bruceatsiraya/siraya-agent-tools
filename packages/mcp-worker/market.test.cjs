@@ -30,16 +30,17 @@ test('ModelArk reads the full serialized model catalogue when pricing has no mod
   t.mock.method(globalThis,'fetch',async url=>{
     if(url===source.page)return new Response('<script>'+JSON.stringify({catalogue:models})+'</script>');
     if(url===source.pricing||url.endsWith('/lts-mechanism'))return new Response('<p>ModelArk</p>');
-    if(url.endsWith('/configure-tts'))return new Response('<script>{"resource":"seed-tts-2.0"}</script>');
-    if(url.endsWith('/asraudiofile'))return new Response('<script>{"resource":"volc.seedasr.auc"}</script>');
+    if(url.endsWith('/unidirectional_tts_http'))return new Response('<p>Seed Speech</p>');
+    if(url.endsWith('/asraudiofile'))return new Response(null,{status:403});
     throw Error('Unexpected request: '+url);
   });
   const {offers}=await collect(source);
   const byId=new Map(offers.map(row=>[row.id,row]));
-  assert.equal(offers.length,5);
+  assert.equal(offers.length,8);
   assert.deepEqual(models.map(id=>byId.get(id).outputs),[['video'],['image'],['audio']]);
   assert.deepEqual(byId.get('volc.seedasr.auc').inputs,['audio']);
   assert.deepEqual(byId.get('seed-tts-2.0').outputs,['audio']);
+  assert.deepEqual(byId.get('volc.service_type.1000009').outputs,['audio']);
 });
 test('Bedrock keeps prices and verified media metadata when model cards return 403',async t=>{
   const source=marketSources.find(source=>source.id==='aws');
