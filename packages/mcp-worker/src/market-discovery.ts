@@ -12,6 +12,9 @@ const pricingPath=/(?:^|[/_-])(?:pricing|credits|pay-as-you-go)(?:[/.?#_-]|$)/i;
 
 function marketSource(definition:Definition):MarketSource {
   const domain=definition.domain;
+  if (definition.name.toLowerCase()==="mistral" && new URL(definition.page).hostname==="docs.mistral.ai") {
+    return {...definition,page:"https://docs.mistral.ai/models",removable:true,links:/^\/models\/([a-z0-9][a-z0-9.-]*)\/?$/i};
+  }
   return {...definition,removable:true,
     ...(definition.documentedIds?{pattern:documentedIds}:{links:definition.aggregator?aggregatorLinks:modelLinks}),
     ...(domain?{read:(address:string)=>reader(domain)(address)}:{})
