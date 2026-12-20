@@ -14,7 +14,7 @@ async function documentSnapshot(env:MarketEnv, source:MarketSource, kind:string,
       .filter(u=>/api|model|pricing|changelog|release|openapi/i.test(u)).map(u=>{
         try{return new URL(u,page.url).href;}catch{return "";}
       }).filter(u=>/^https:/.test(u)))].sort();
-    text = JSON.stringify({configuredApi:source.api ?? null, discoveredUrls:urls, documentation:text});
+    text = JSON.stringify({configuredApi:source.api ?? null, supplementalApis:source.supplementalApis, discoveredUrls:urls, documentation:text});
   }
   if (!text.trim()) throw Error("Empty "+kind+" document");
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),

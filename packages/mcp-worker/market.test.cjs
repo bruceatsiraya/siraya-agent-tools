@@ -4,7 +4,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {readFileSync}=require('node:fs');
 const {load}=require('../../scripts/model-audit.cjs');
 const {persistCatalog}=load('packages/mcp-worker/src/market-scan.ts');
-const {readPage,identity}=load('packages/mcp-worker/src/market-reader.ts');
+const {collect,readPage,identity}=load('packages/mcp-worker/src/market-reader.ts');
 const {estimate,marketPage}=load('packages/mcp-worker/src/market-page.ts');
 const {marketSources}=load('packages/mcp-worker/src/market-sources.ts');
 const {buildNextLaunchBrief}=load('packages/mcp-worker/src/market-launch-brief.ts');
@@ -24,6 +24,33 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('OpenRouter scans all modalities and deduplicates specialized catalogues',async t=>{
+  const source=marketSources.find(source=>source.id==='openrouter');
+  const muse='meta/muse-video-2';
+  t.mock.method(globalThis,'fetch',async raw=>{
+    const url=new URL(raw);
+    if(url.pathname==='/api/v1/models'){
+      assert.equal(url.searchParams.get('output_modalities'),'all');
+      return Response.json({data:[{id:muse,created:1797379200},{id:'test/decision'}]});
+    }
+    if(url.pathname==='/api/v1/videos/models')return Response.json({data:[
+      {id:muse,input_modalities:[{type:'image'},{type:'audio'}],output_modalities:[{type:'video'}],pricing_skus:{video_output_seconds_720p:'0.08'}},
+      {id:'test/video-only',output_modalities:[{type:'video'}]}
+    ]});
+    return Response.json({data:[{id:'test'+url.pathname.replace('/api/v1',''),output_modalities:['audio']}]});
+  });
+  const {offers}=await collect(source);
+  assert.equal(fetch.mock.callCount(),1+source.supplementalApis.length);
+  assert.equal(offers.filter(row=>row.id===muse).length,1);
+  assert.ok(offers.some(row=>row.id==='test/decision'));
+  assert.ok(offers.some(row=>row.id==='test/video-only'));
+  const row=offers.find(row=>row.id===muse);
+  assert.deepEqual(row.inputs,['image','audio']);
+  assert.deepEqual(row.outputs,['video']);
+  assert.equal(row.rate.video_output_seconds_720p,'0.08');
+  assert.match(row.url,/\/videos\/models$/);
+  assert.ok(row.listed);
+});
 test('new model launch coverage saves sources and keeps the promotional draft in the editor view',async t=>{
   const db=database(),key='xai/grok-5';
   await persistCatalog(db,'openrouter','2026-12-17T00:00:00Z',[offer]);
