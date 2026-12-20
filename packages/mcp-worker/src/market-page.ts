@@ -11,7 +11,7 @@ import { auditSource, scanSource, type MarketEnv } from "./market-scan.js";
 import {officialPrices, priceDetails} from "./siraya-prices.js";
 import {accountScoped} from "./market-account-access.js";
 
-const modelLabel=(key:string)=>key.replace(/^vendor-(?:domain-)?(?=[^/]+\/)/,"");
+const modelLabel=(key:string)=>key.replace(/^vendor-(?:domain-)?(?=[^/]+\/)/,"").replace(/^dev\.meta\.ai\//i,"meta/");
 const esc=(v:unknown)=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const link=(url:string,label:string)=>'<a href="'+esc(url)+'">'+esc(label)+'</a>';
 const parameter=(k:string,v:string)=>"/market?"+new URLSearchParams({[k]:v});
