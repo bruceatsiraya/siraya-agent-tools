@@ -119,7 +119,7 @@ export function readPage(source: MarketSource, html: string, url: string) {
 }
 async function request(url: string) {
   const response = await fetch(url,{signal:AbortSignal.timeout(25000)});
-  if (!response.ok) throw Error(new URL(url).hostname+" HTTP "+response.status);
+  if (!response.ok) throw Error(new URL(url).host+new URL(url).pathname+" HTTP "+response.status);
   return response;
 }
 export async function getPage(url: string) {
@@ -130,14 +130,16 @@ function modalities(value: unknown) {
   if (typeof value === "string") {
     try { value = JSON.parse(value); } catch { return []; }
   }
-  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+  return Array.isArray(value) ? value
+    .map(item => typeof item === "string" ? item : item?.type)
+    .filter((item): item is string => typeof item === "string" && item.length > 0) : [];
 }
-async function catalogApi(source: MarketSource) {
+async function catalogApi(source: MarketSource, api = source.api!) {
   const infron = source.id === "infron";
   const rows = new Map<string,Offer>();
   let received = 0;
   for (let page=1;page<=30;page++) {
-    const url = source.api! + (infron ? "?page="+page+"&page_size=100" : "");
+    const url = api + (infron ? "?page="+page+"&page_size=100" : "");
     const payload = await (await request(url)).json() as {data: Record<string,unknown>[]; total?:number};
     if (!Array.isArray(payload.data)) throw Error("Unexpected catalog format");
     for (const item of payload.data) {
@@ -150,12 +152,12 @@ async function catalogApi(source: MarketSource) {
       row.deprecated=dateOnly(item.deprecated_at ?? item.deprecation_date);
       row.eol=dateOnly(item.eol_at ?? item.end_of_life ?? item.shutdown_date);
       const arch = item.architecture as Record<string,unknown> | undefined;
-      const input = modalities(infron ? item.input_type : arch?.input_modalities);
-      const output = modalities(infron ? item.output_type : arch?.output_modalities);
+      const input = modalities(infron ? item.input_type : item.input_modalities ?? arch?.input_modalities);
+      const output = modalities(infron ? item.output_type : item.output_modalities ?? arch?.output_modalities);
       if (input.length) row.inputs = input;
       if (output.length) row.outputs = output;
       row.rate = infron ? Object.fromEntries(Object.entries(item).filter(([key]) =>
-        /price|_rules$|^(cost_type|is_free|currency)$/.test(key))) : item.pricing as Offer["rate"];
+        /price|_rules$|^(cost_type|is_free|currency)$/.test(key))) : (item.pricing_skus ?? item.pricing) as Offer["rate"];
       if (infron && typeof item.model_family_name === "string") row.family = item.model_family_name;
       rows.set(id.toLowerCase(),row);
     }
@@ -164,6 +166,29 @@ async function catalogApi(source: MarketSource) {
     if (payload.data.length === 0) break;
   }
   throw Error("Incomplete catalog pagination");
+}
+async function openRouterCatalog(source: MarketSource) {
+  const apis = [source.api!, ...source.supplementalApis ?? []];
+  const catalogs = await Promise.all(apis.map(async api => {
+    const offers = await catalogApi(source, api);
+    if (!offers.length) throw Error("Empty catalog: " + api);
+    return offers;
+  }));
+  const rows = new Map<string, Offer>();
+  for (const catalog of catalogs) {
+    for (const row of catalog) {
+      const id = row.id.toLowerCase();
+      const existing = rows.get(id);
+      if (!existing) rows.set(id, row);
+      else if (row.url.endsWith("/videos/models")) {
+        existing.url = row.url;
+        existing.inputs = row.inputs;
+        existing.outputs = row.outputs;
+        if (row.rate) existing.rate = { ...existing.rate, ...row.rate };
+      }
+    }
+  }
+  return [...rows.values()];
 }
 export function readAggregatorCatalogue(source:MarketSource,body:string,url:string):Offer[] {
   const payload:unknown=JSON.parse(body);
@@ -430,6 +455,7 @@ export async function collect(source: MarketSource) {
     offers=readClaudeLifecycle(source,page.body,page.url);
   }
   else if(source.id==="aws") offers=await bedrockPriceCatalog(source);
+  else if (source.id==="openrouter") offers = await openRouterCatalog(source);
   else if (api) offers = await catalogApi(source);
   else if(source.id==="google") {
     offers=[];

@@ -6,6 +6,7 @@ export interface MarketSource {
   pricing: string;
   docs: string;
   api?: string;
+  supplementalApis?: readonly string[];
   disabled?: boolean;
   removable?: boolean;
   aggregator?: boolean;
@@ -18,7 +19,10 @@ export interface MarketSource {
 const builtInAggregators=new Set(["openrouter","infron","aws","azure"]);
 export const isAggregatorSource=(source:MarketSource)=>source.aggregator===true||builtInAggregators.has(source.id);
 export const marketSources: MarketSource[] = [
-  { id: "openrouter", name: "OpenRouter", api: "https://openrouter.ai/api/v1/models", page: "https://openrouter.ai/models", pricing: "https://openrouter.ai/models", docs: "https://openrouter.ai/docs/api/api-reference/models/get-models" },
+  { id: "openrouter", name: "OpenRouter", api: "https://openrouter.ai/api/v1/models?output_modalities=all",
+    supplementalApis: ["embeddings/models", "images/models", "audio/speech/models", "audio/transcriptions/models", "rerank/models", "videos/models"]
+      .map(path => "https://openrouter.ai/api/v1/" + path),
+    page: "https://openrouter.ai/models", pricing: "https://openrouter.ai/models", docs: "https://openrouter.ai/docs/api/api-reference/models/get-models" },
   { id: "infron", name: "Infron", api: "https://infron.ai/api/market/all/models", page: "https://infron.ai/models", pricing: "https://infron.ai/models", docs: "https://infron.ai/models/z-ai/glm-4.6v/api-reference", links: /^\/models\/([\w.-]+\/[\w.:-]+)\/?$/ },
   { id: "aws", name: "AWS Bedrock", page: "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/region_index.json", pricing: "https://aws.amazon.com/bedrock/pricing/", docs: "https://raw.githubusercontent.com/aws/api-models-aws/main/models/bedrock/service/2023-04-20/bedrock-2023-04-20.json", api: "https://bedrock.{region}.amazonaws.com/foundation-models", pattern: /\b(?:amazon|anthropic|ai21|cohere|deepseek|meta|mistral|nvidia|openai|qwen|stability|writer|twelvelabs)\.[a-z][\w.:-]+/gi },
   { id: "azure", name: "Azure Foundry", page: "https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/models-sold-directly-by-azure", pricing: "https://azure.microsoft.com/en-us/pricing/details/ai-foundry-models/microsoft/", docs: "https://learn.microsoft.com/en-us/rest/api/aifoundry/accountmanagement/accounts/list-models", api: "https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{group}/providers/Microsoft.CognitiveServices/accounts/{account}/models?api-version=2025-06-01", pattern: /\b(?:gpt-|o[134](?:-|\b)|DeepSeek-|MAI-|Phi-|Llama-|Mistral-)[\w.-]*/gi },
