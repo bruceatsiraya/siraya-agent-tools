@@ -42,7 +42,7 @@ export function modelFamily(key:string,fallback:string){
     [/^o[1-9](?:-|$)/,"OpenAI o-series"],[/^deepseek-/,"DeepSeek"],[/^grok-/,"Grok"],
     [/^qwen/,"Qwen"],[/^wan(?:\d|-)/,"Wan"],[/^glm-/,"GLM"],[/^(kimi|moonshot)-/,"Kimi"],
     [/^minimax-h|^hailuo/,"Hailuo"],[/^minimax-/,"MiniMax"],[/^speech-/,"MiniMax Speech"],
-    [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],
+    [/^(?:dreamina-)?seedance/,"Seedance"],[/^(?:dreamina-)?seedream/,"Seedream"],[/^(?:dola-)?seed-/,"Seed"],[/^(hy\d|hy-|hunyuan)/,"Hunyuan"],[/^yt-video-/,"YT Video"],
     [/^llama-/,"Llama"],[/^(mistral|ministral|mixtral)-/,"Mistral"]
   ];
   if(/^text-embedding/.test(id))return key.startsWith("alibaba/")?"Alibaba Text Embeddings":"OpenAI Text Embeddings";
@@ -564,7 +564,8 @@ export async function collect(source: MarketSource) {
         ids:/^lyria-\d+$/i,format:"code",inputs:["text"],outputs:["audio"]}
     ],
     tencent:[
-      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^(?:hy|yt)-video-[\w.-]+$/i,format:"code",outputs:["video"]},
+      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^hy-video-[\w.-]+$/i,format:"code",inputs:["text","image"],outputs:["video"]},
+      {url:"https://cloud.tencent.com/document/product/1823/135738",ids:/^yt-video-humanactor$/i,format:"code",inputs:["text","image","audio"],outputs:["video"]},
       {url:"https://cloud.tencent.com/document/product/1823/135745",ids:/^hy-image-v[\d.]+(?:-preview)?$/i,format:"code",inputs:["text","image"],outputs:["image"]},
       {url:"https://cloud.tencent.com/document/product/1823/141837",ids:/^hy-asr-[\d.]+(?:-preview)?$/i,format:"code",inputs:["audio","video"],outputs:["text"]}
     ],
