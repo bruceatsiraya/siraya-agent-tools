@@ -24,6 +24,23 @@ function database(){
   },batch(stmts){sqlite.exec('BEGIN');try{for(const stmt of stmts)stmt.run();sqlite.exec('COMMIT');}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
 }
 const offer={id:'grok-4',key:'xai/grok-4',family:'grok',inputs:['text'],outputs:['text'],url:'https://example.org',evidence:'sample',rate:{prompt:'0.000001',completion:'0.000002'}};
+test('ModelArk reads the full serialized model catalogue when pricing has no model rows',async t=>{
+  const source=marketSources.find(source=>source.id==='byteplus');
+  const models=['dreamina-seedance-2-6-261215','dola-seedream-5-5-261028','dola-seed-audio-1-5-261128'];
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url===source.page)return new Response('<script>'+JSON.stringify({catalogue:models})+'</script>');
+    if(url===source.pricing||url.endsWith('/lts-mechanism'))return new Response('<p>ModelArk</p>');
+    if(url.endsWith('/configure-tts'))return new Response('<script>{"resource":"seed-tts-2.0"}</script>');
+    if(url.endsWith('/asraudiofile'))return new Response('<script>{"resource":"volc.seedasr.auc"}</script>');
+    throw Error('Unexpected request: '+url);
+  });
+  const {offers}=await collect(source);
+  const byId=new Map(offers.map(row=>[row.id,row]));
+  assert.equal(offers.length,5);
+  assert.deepEqual(models.map(id=>byId.get(id).outputs),[['video'],['image'],['audio']]);
+  assert.deepEqual(byId.get('volc.seedasr.auc').inputs,['audio']);
+  assert.deepEqual(byId.get('seed-tts-2.0').outputs,['audio']);
+});
 test('Bedrock keeps prices and verified media metadata when model cards return 403',async t=>{
   const source=marketSources.find(source=>source.id==='aws');
   t.mock.method(globalThis,'fetch',async raw=>{

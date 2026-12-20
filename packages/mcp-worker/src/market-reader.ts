@@ -554,6 +554,7 @@ export async function collect(source: MarketSource) {
     }
     offers=[...merged.values()].filter(row=>!/^music-\d[\d.]*-[a-z]+-[a-z]+/i.test(row.id));
   }
+  const modelArkIds=/\b(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)\b/gi;
   const additionalCatalogues:Record<string,{url:string;ids:RegExp;format?:"code"|"modelark"|"resource-id";inputs?:string[];outputs?:string[]}[]> = {
     azure:[
       {url:source.page,ids:/^sora-\d[\w.-]*$/i,format:"code",outputs:["video"]},
@@ -586,8 +587,8 @@ export async function collect(source: MarketSource) {
       {url:"https://docs.grok.com/developers/models/speech-to-text",ids:/\bgrok-voice-transcribe-[\w.-]+/gi}
     ],
     byteplus:[
-      {url:source.pricing,ids:/^(?:(?:dreamina-|dola-)?seed(?:ance|ream|edit)?-[\w.-]+-\d{6}|dola-seed-evolving)$/gim,format:"modelark"},
-      {url:source.page,ids:/^(?:dola-)?seed-audio-[\w.-]+-\d{6}$/gim,format:"modelark",outputs:["audio"]},
+      {url:source.page,ids:modelArkIds,format:"modelark"},
+      {url:source.pricing,ids:modelArkIds,format:"modelark"},
       {url:"https://docs.byteplus.com/en/docs/byteplus-rtc/configure-tts",
         ids:/\b(?:seed-tts-\d+(?:\.\d+)+|volc\.service_type\.1000009)\b/gi,format:"resource-id",inputs:["text"],outputs:["audio"]},
       {url:"https://docs.byteplus.com/en/docs/byteplusvoice/asraudiofile",
@@ -599,15 +600,16 @@ export async function collect(source: MarketSource) {
     const docs=new Map<string,{url:string;body:string}>();
     if(page)docs.set(source.page,page);
     for(const extra of additionalCatalogues[source.id]){
-      const doc=docs.get(extra.url)??await getPage(extra.url);
+      let doc=docs.get(extra.url)??await getPage(extra.url);
+      if(extra.format==="modelark"&&extra.url===source.page&&!doc.body.match(extra.ids)){
+        doc=await getPage("https://docs.byteplus.com/zh-CN/docs/modelark/model-list?redirect=1");
+      }
       docs.set(extra.url,doc);
-      // ModelArk serializes its pricing table cells in the public page document.
-      const content=extra.format==="modelark"
-        ? Array.from(doc.body.matchAll(/\\"insert\\":\\"([a-z0-9.-]+)(?:\\\\n)?\\"/gi),match=>match[1]).join("\n")
-        : doc.body;
+      // ModelArk serves model IDs inside serialized tables as well as rendered markup.
+      const content=doc.body;
       const ids=extra.format==="code"
         ? Array.from(content.matchAll(/<code\b[^>]*>([\s\S]*?)<\/code>/gi),m=>visibleText(m[1])).filter(id=>extra.ids.test(id))
-        : extra.format==="resource-id" ? content.match(extra.ids)??[] : undefined;
+        : extra.format==="resource-id"||extra.format==="modelark" ? content.match(extra.ids)??[] : undefined;
       const entries=ids ? [...new Set(ids)].map(id=>offer(source,id,doc.url,id))
         : readPage({...source,links:undefined,pattern:extra.ids},content,doc.url);
       for(const entry of entries){
