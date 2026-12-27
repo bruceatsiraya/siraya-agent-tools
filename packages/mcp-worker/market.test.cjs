@@ -217,6 +217,18 @@ test('opens verified models on the same details from provider and platform IDs',
     assert.doesNotMatch(html,/routing\/(?:conflicting|replaced)|another\/claude-sonnet-5-5/);
   }
 });
+test('shows a direct Infron model link for a three-segment catalogue ID',async()=>{
+  const db=database();
+  const id='meta-ai/muse-video-2.0/text-to-video';
+  const url='https://infron.ai/models/'+id;
+  await persistCatalog(db,'infron','2026-12-26T00:00:00Z',[
+    {...offer,id,key:id,url:'https://infron.ai/api/market/all/models'}
+  ]);
+  const request=new Request('https://example.org/market?'+new URLSearchParams({model:id}));
+  const response=await marketPage(request,{SIRAYA_METADATA:db},async()=>({models:[]}));
+  assert.equal(response.status,200);
+  assert.ok((await response.text()).includes('href="'+url+'">'+url+'</a>'));
+});
 test('reads same-origin model references in the Google Markdown catalogue',()=>{
   const s=marketSources.find(x=>x.id==='google');
   const text='[Gemini](/docs/models/gemini-4-carbon) [other](https://elsewhere.example/docs/models/gemini-4-other)';
