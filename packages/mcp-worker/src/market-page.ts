@@ -371,9 +371,12 @@ function modelPageUrl(source: MarketSource, offer: Offer) {
   }
   if (source.id === "aws") return bedrockModelPage(offer.id);
   // These platforms use the catalogue ID as the public detail route.
-  if (!/^[a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*$/i.test(offer.id)) return;
-  if (source.id === "infron") return "https://infron.ai/models/" + offer.id;
-  if (source.id === "openrouter") return "https://openrouter.ai/" + offer.id;
+  if (source.id === "infron" && /^[a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*(?:\/[a-z0-9][\w.:-]*)?$/i.test(offer.id)) {
+    return "https://infron.ai/models/" + offer.id;
+  }
+  if (source.id === "openrouter" && /^[a-z0-9][\w.-]*\/[a-z0-9][\w.:-]*$/i.test(offer.id)) {
+    return "https://openrouter.ai/" + offer.id;
+  }
 }
 
 const modelPageLink = (url: string) => '<a style="overflow-wrap:anywhere" href="'+esc(url)+'">'+esc(url)+'</a>';
